@@ -1,0 +1,43 @@
+plugins {
+    id 'com.android.application'
+    id 'com.chaquo.python'
+}
+android {
+    namespace 'com.pel.chessoverlay'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.pel.chessoverlay'
+        minSdk 26
+        targetSdk 35
+        versionCode 3
+        versionName '0.3-standalone'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true // Executable binary must exist in nativeLibraryDir
+            keepDebugSymbols.add('**/libstockfish.so')
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+chaquopy {
+    defaultConfig {
+        version = '3.13'
+        pip {
+            install 'python-chess==1.999'
+            install 'Pillow'
+        }
+    }
+}
+tasks.register('verifyEngine') {
+    doLast {
+        if (!file('src/main/jniLibs/arm64-v8a/libstockfish.so').exists()) {
+            throw new GradleException('Stockfish ARM64 binary missing. Run the GitHub Actions build workflow.')
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn tasks.named('verifyEngine') }

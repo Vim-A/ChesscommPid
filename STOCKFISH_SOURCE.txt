@@ -1,0 +1,3 @@
+Source of bundled Stockfish 17.1 binary: https://github.com/official-stockfish/Stockfish/tree/sf_17.1
+Full license: https://github.com/official-stockfish/Stockfish/blob/sf_17.1/Copying.txt
+Build instructions in .github/workflows/build.yml

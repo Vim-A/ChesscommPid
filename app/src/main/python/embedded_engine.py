@@ -1,0 +1,119 @@
+"""Standalone Android screenshot tracker and Stockfish analysis.
+
+This module runs inside Chaquopy, with no HTTP server, Termux or cloud API.
+Screenshots remain in app RAM and are never written to disk.
+"""
+import json
+import os
+import threading
+from typing import Optional
+
+import chess
+import chess.engine
+from auto_vision import BoardTracker, read_image
+
+_lock = threading.RLock()
+_tracker = BoardTracker()
+_engine: Optional[chess.engine.SimpleEngine] = None
+_engine_path: Optional[str] = None
+_cached_fen = None
+_cached_lines = []
+
+
+def initialize(path: str):
+    """Called once from Android's background executor."""
+    global _engine_path
+    with _lock:
+        if not os.path.isfile(path):
+            raise FileNotFoundError('Stockfish belum dibundel: ' + path)
+        _engine_path = path
+    return 'Engine ada: ' + path
+
+
+def _get_engine():
+    global _engine
+    if _engine is None:
+        if _engine_path is None:
+            raise RuntimeError('Engine belum disiapkan')
+        _engine = chess.engine.SimpleEngine.popen_uci(_engine_path, timeout=15)
+        cfg = {}
+        if 'Threads' in _engine.options: cfg['Threads'] = 1
+        if 'Hash' in _engine.options: cfg['Hash'] = 16
+        if cfg: _engine.configure(cfg)
+    return _engine
+
+
+def _analyze(board):
+    legal = board.legal_moves.count()
+    if not legal:
+        return []
+    # Analysis evaluates several candidate moves. "WORST" means worst *of
+    # evaluated moves*, not a mathematically proven worst legal move.
+    n = min(legal, 4)
+    raw = _get_engine().analyse(
+        board, chess.engine.Limit(time=0.65), multipv=n,
+        info=chess.engine.INFO_SCORE | chess.engine.INFO_PV | chess.engine.INFO_BASIC,
+    )
+    lines = raw if isinstance(raw, list) else [raw]
+    choices = []
+    seen = set()
+    for item in lines:
+        pv = item.get('pv')
+        score = item.get('score')
+        if not pv or score is None: continue
+        move = pv[0]
+        if move not in board.legal_moves or move.uci() in seen: continue
+        seen.add(move.uci())
+        cp = score.pov(board.turn).score(mate_score=100000)
+        if cp is None: continue
+        choices.append({'uci': move.uci(), 'cp': cp, 'san':board.san(move)})
+    choices.sort(key=lambda x: x['cp'], reverse=True)
+    out = []
+    if choices: out.append(dict(label='BEST', **choices[0]))
+    if len(choices) > 2: out.append(dict(label='MID', **choices[len(choices)//2]))
+    if len(choices) > 1: out.append(dict(label='WORST', **choices[-1]))
+    return out
+
+
+def observe(jpeg: bytes) -> str:
+    """Returns JSON text to Java. Serialized to avoid racing with engine I/O."""
+    global _cached_fen, _cached_lines
+    with _lock:
+        try:
+            raw = jpeg if isinstance(jpeg, bytes) else bytes((int(b) & 255) for b in jpeg)
+            snap = _tracker.observe(read_image(raw))
+            result = {
+                'ok': True, 'status': snap.status, 'fen':snap.fen,
+                'blackBottom':snap.black_bottom,
+                'rect': {'x': snap.rect[0], 'y': snap.rect[1], 'size': snap.rect[2]},
+                'moves': [],
+            }
+            if snap.fen:
+                if snap.changed or _cached_fen != snap.fen:
+                    _cached_fen, _cached_lines = snap.fen, []
+                    try:
+                        _cached_lines = _analyze(_tracker.board)
+                    except Exception as e:
+                        result['engine_warning'] = f'{type(e).__name__}: {str(e)[:120]}'
+                result['moves'] = _cached_lines
+            return json.dumps(result, ensure_ascii=False)
+        except Exception as e:
+            return json.dumps({'ok':False,'error': f'{type(e).__name__}: {str(e)[:180]}'})
+
+
+def reset() -> str:
+    global _tracker,_cached_fen,_cached_lines
+    with _lock:
+        _tracker = BoardTracker()
+        _cached_fen = None
+        _cached_lines = []
+        return 'reset'
+
+
+def close() -> None:
+    global _engine
+    with _lock:
+        if _engine is not None:
+            try: _engine.quit()
+            except Exception: pass
+            _engine = None

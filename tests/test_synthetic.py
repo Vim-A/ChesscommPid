@@ -1,0 +1,79 @@
+"""Run with python tests/test_synthetic.py; no Stockfish or python-chess needed."""
+import copy
+import importlib.util
+from pathlib import Path
+import sys,types
+from PIL import Image, ImageDraw, ImageFont
+
+chess=types.ModuleType('chess')
+chess.WHITE=True
+chess.square=lambda col,rank: rank*8+col
+class Piece:
+    def __init__(self,color):self.color=color
+class Move:
+    def __init__(self,uci):self.value=uci
+    def uci(self):return self.value
+class Board:
+    def __init__(self):
+        self.pieces={}
+        for r in (0,1,6,7):
+            for f in range(8):self.pieces[r*8+f]=Piece(r<=1)
+        self.turn=True;self.fullmove_number=1;self.history=[]
+    def copy(self,stack=False):return copy.deepcopy(self)
+    @property
+    def legal_moves(self):
+        return [Move('e2e4')] if not self.history else ([Move('e7e5')] if len(self.history)==1 else [Move('g1f3')])
+    def push(self,move):
+        t=move.uci();a=('abcdefgh'.index(t[0]),int(t[1])-1);b=('abcdefgh'.index(t[2]),int(t[3])-1)
+        self.pieces[b[1]*8+b[0]]=self.pieces.pop(a[1]*8+a[0]);self.history.append(t)
+        if self.turn==False:self.fullmove_number+=1
+        self.turn=not self.turn
+    def push_uci(self,uci):self.push(Move(uci))
+    def piece_at(self,n):return self.pieces.get(n)
+    def fen(self):return ','.join(self.history) or 'start'
+chess.Board=Board
+sys.modules['chess']=chess
+spec=importlib.util.spec_from_file_location('auto_vision',str(Path(__file__).resolve().parents[1]/'auto_vision.py'))
+v=importlib.util.module_from_spec(spec);sys.modules['auto_vision']=v;spec.loader.exec_module(v)
+font=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',44)
+
+def render(board,black_bottom=False):
+    im=Image.new('RGB',(480,1050),(25,31,37));d=ImageDraw.Draw(im)
+    origin_y=315;size=480;cell=60
+    for r in range(8):
+        for c in range(8):
+            rgb=(237,218,188) if (r+c)%2==0 else (181,136,99)
+            d.rectangle((c*cell,origin_y+r*cell,c*cell+cell-1,origin_y+(r+1)*cell-1),fill=rgb)
+            idx=v.sq_for_index(r*8+c,black_bottom)
+            piece=board.piece_at(idx)
+            if piece is not None:
+                # dark/white sprites have distinct signs against tile backgrounds
+                if piece.color: fill=(246,241,224);stroke=(35,36,37)
+                else:fill=(24,27,32);stroke=(240,240,210)
+                d.text((c*cell+9,origin_y+r*cell+4),'♙' if idx//8 in (1,6) else '♜',font=font,
+                       fill=fill,stroke_width=1,stroke_fill=stroke)
+    return im
+
+for flip in (False,True):
+    board=Board();tracker=v.BoardTracker()
+    start=render(board,flip)
+    found=v.locate_board(start)
+    assert found and abs(found[0])<=3 and abs(found[1]-315)<=3 and abs(found[2]-480)<=3,found
+    snap=tracker.observe(start)
+    assert snap.fen=='start' and snap.black_bottom==flip,(snap,tracker.prototypes)
+    board.push_uci('e2e4');shifted=render(board,flip)
+    first=tracker.observe(shifted)
+    second=tracker.observe(shifted)
+    assert second.fen=='e2e4',(flip,first,second,tracker.prototypes)
+    board.push_uci('e7e5');shifted=render(board,flip)
+    tracker.observe(shifted)
+    second_black=tracker.observe(shifted)
+    assert second_black.fen=='e2e4,e7e5',(flip,second_black)
+    stable=tracker.observe(shifted)
+    assert stable.fen=='e2e4,e7e5' and stable.status=='tracking',(flip,stable)
+    # Start a new bot game and ensure repeated starting frames reset state.
+    reset=render(Board(),flip)
+    tracker.observe(reset)
+    restarted=tracker.observe(reset)
+    assert restarted.status=='new_game' and restarted.fen=='start',(flip,restarted)
+    print('PASS',flip,'rect',found,'transitions',second.status,second_black.status,restarted.status)

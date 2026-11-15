@@ -1,0 +1,100 @@
+package com.pel.chessoverlay;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.view.View;
+
+/** Transparent, non-interactive arrows drawn over the original Chess.com app. */
+public final class ArrowView extends View {
+    private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final SharedPreferences prefs;
+    private static final String[] LABELS = {"BEST", "MID", "WORST"};
+    private static final String[] KEYS = {"best", "mid", "worst"};
+    private static final int[] COLORS = {0xFF20BF85, 0xFFFFC247, 0xFFFF6174};
+
+    public ArrowView(Context context) {
+        super(context);
+        setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+        prefs = context.getSharedPreferences("training", Context.MODE_PRIVATE);
+        setBackgroundColor(Color.TRANSPARENT);
+    }
+
+    @Override protected void onDraw(Canvas canvas) {
+        super.onDraw(canvas);
+        float x = prefs.getInt("x", 0);
+        float y = prefs.getInt("y", 250);
+        float width = prefs.getInt("size", 400);
+        if (width < 80) return;
+        boolean blackBottom = prefs.getBoolean("blackBottom", false);
+        if (prefs.getBoolean("border", false)) {
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(3);
+            p.setColor(0xFF00BBD4);
+            canvas.drawRect(x, y, x + width, y + width, p);
+        }
+        String[] moves = {
+            prefs.getString(KEYS[0], ""),
+            prefs.getString(KEYS[1], ""),
+            prefs.getString(KEYS[2], "")
+        };
+        for (int i = moves.length - 1; i >= 0; i--) {
+            if (moves[i] != null && moves[i].matches("[a-h][1-8][a-h][1-8][qrbn]?")) {
+                drawArrow(canvas, x, y, width, moves[i], LABELS[i], COLORS[i], blackBottom);
+            }
+        }
+    }
+
+    private void drawArrow(Canvas c, float x, float y, float size, String m,
+                           String label, int color, boolean blackBottom) {
+        float cell = size / 8f;
+        float fx = file(m.charAt(0), blackBottom), tx = file(m.charAt(2), blackBottom);
+        float fy = rank(m.charAt(1), blackBottom), ty = rank(m.charAt(3), blackBottom);
+        float x1 = x + (fx + .5f) * cell, y1 = y + (fy + .5f) * cell;
+        float x2 = x + (tx + .5f) * cell, y2 = y + (ty + .5f) * cell;
+        float dx = x2 - x1, dy = y2 - y1;
+        float dist = (float)Math.hypot(dx, dy);
+        if (dist < 1) return;
+        float ux = dx / dist, uy = dy / dist;
+        float tipX = x2 - ux * cell * .10f, tipY = y2 - uy * cell * .10f;
+        float neckX = tipX - ux * cell * .30f, neckY = tipY - uy * cell * .30f;
+        float stroke = Math.max(6f, cell * .13f);
+        p.setColor(color);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        p.setStrokeWidth(stroke);
+        c.drawLine(x1, y1, neckX, neckY, p);
+        float wing = cell * .19f;
+        Path arrow = new Path();
+        arrow.moveTo(tipX, tipY);
+        arrow.lineTo(neckX - uy * wing, neckY + ux * wing);
+        arrow.lineTo(neckX + uy * wing, neckY - ux * wing);
+        arrow.close();
+        p.setStyle(Paint.Style.FILL);
+        c.drawPath(arrow, p);
+        float txText = (x1 + neckX) / 2f, tyText = (y1 + neckY) / 2f;
+        p.setTextAlign(Paint.Align.CENTER);
+        p.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD));
+        p.setTextSize(Math.max(12, cell * .22f));
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(3);
+        p.setColor(0xFF171B24);
+        c.drawText(label, txText, tyText - 7, p);
+        p.setColor(color);
+        p.setStyle(Paint.Style.FILL);
+        c.drawText(label, txText, tyText - 7, p);
+    }
+
+    private int file(char f, boolean blackBottom) {
+        int n = f - 'a';
+        return blackBottom ? 7 - n : n;
+    }
+    private int rank(char r, boolean blackBottom) {
+        int n = r - '1';
+        return blackBottom ? n : 7 - n;
+    }
+}
