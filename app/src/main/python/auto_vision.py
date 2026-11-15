@@ -177,6 +177,7 @@ class BoardTracker:
         self.reference_signature=None
         self.out_of_sync=0
         self.generation=0
+        self.latest_features=None
 
     def _init_board(self, feat, rect):
         # White pieces are typically lighter than black pieces, across the
@@ -202,6 +203,66 @@ class BoardTracker:
         self.out_of_sync=0
         self.reference_signature=None
         self.generation+=1
+        return True
+
+    def _screen_occupancy(self, feat):
+        """Conservative screenshot occupancy classification, learned at game start.
+
+        Values: 1 = definitely occupied, 0 = definitely empty,
+        None = uncertain. Never infer piece identity from one image.
+        """
+        if self.prototypes is None or feat is None:
+            return [None] * 64
+        empty = self.prototypes[0][0]
+        minimum_piece = min(self.prototypes[1][0], self.prototypes[-1][0])
+        gap = minimum_piece - empty
+        if gap < .055:
+            return [None] * 64
+        empty_limit = empty + .27 * gap
+        occupied_limit = empty + .68 * gap
+        return [0 if f[0] <= empty_limit else 1 if f[0] >= occupied_limit else None
+                for f in feat]
+
+    def _screen_index(self, square):
+        r, c = divmod(square, 8)
+        return (r if self.black_bottom else 7-r) * 8 + (7-c if self.black_bottom else c)
+
+    def _screen_conflicts(self, feat, board):
+        """Detect positions whose visual occupancy disagrees with legal board."""
+        observed = self._screen_occupancy(feat)
+        model = color_map(board, self.black_bottom)
+        return [i for i, seen in enumerate(observed)
+                if seen is not None and bool(seen) != bool(model[i])]
+
+    def visually_allows(self, move):
+        """Final screenshot cross-check for an engine candidate.
+
+        `board.legal_moves` knows all rules, but can still be based on stale FEN.
+        Reject a sliding-piece move if a screen-visible blocker is in its path.
+        """
+        if self.board is None or self.latest_features is None or move not in self.board.legal_moves:
+            return False
+        visual = self._screen_occupancy(self.latest_features)
+        origin = self._screen_index(move.from_square)
+        if visual[origin] == 0:
+            return False
+        piece = self.board.piece_at(move.from_square)
+        if piece is None:
+            return False
+        if piece.piece_type in (chess.ROOK, chess.BISHOP, chess.QUEEN):
+            sf = chess.square_file(move.from_square)
+            sr = chess.square_rank(move.from_square)
+            tf = chess.square_file(move.to_square)
+            tr = chess.square_rank(move.to_square)
+            dx = (tf > sf) - (tf < sf)
+            dy = (tr > sr) - (tr < sr)
+            ff, rr = sf + dx, sr + dy
+            while (ff, rr) != (tf, tr):
+                intermediate = chess.square(ff, rr)
+                if visual[self._screen_index(intermediate)] == 1:
+                    return False
+                ff += dx
+                rr += dy
         return True
 
     def _cost(self, feat, classes):
@@ -310,6 +371,7 @@ class BoardTracker:
 
     def observe(self, img):
         self.frames+=1
+        self.latest_features=None
         if img.mode != 'RGB': img=img.convert('RGB')
         if self.latest_image_size!=img.size:
             self.latest_image_size=img.size
@@ -322,6 +384,7 @@ class BoardTracker:
             self.pending=None;self.confirmations=0
             return Snapshot('',(0,0,0),False,'board_not_found',False,False)
         feat=features(img,rect)
+        self.latest_features=feat
         if self.board is None:
             if not initial_setup(feat) or not self._init_board(feat,rect):
                 return Snapshot('',rect,False,'need_start_position',False,False)
@@ -356,7 +419,12 @@ class BoardTracker:
         # No changed pieces: analyze current *confirmed* position. Do not
         # mistake benign flicker/coordinate text for an opponent move.
         if peak2<7.0:
-            self.pending=None;self.confirmations=0;self.out_of_sync=0
+            self.pending=None;self.confirmations=0
+            if self._screen_conflicts(feat,self.board):
+                self.out_of_sync+=1
+                return Snapshot(self.board.fen(),rect,self.black_bottom,
+                                'visual_position_mismatch',False,False)
+            self.out_of_sync=0
             return Snapshot(self.board.fen(),rect,self.black_bottom,'tracking',False,True)
 
         ranked=self._rank_one_move(feat,delta)
@@ -370,6 +438,12 @@ class BoardTracker:
             if uci==self.pending:self.confirmations+=1
             else:self.pending=uci;self.confirmations=1
             if self.confirmations>=2:
+                candidate=self.board.copy(stack=False)
+                candidate.push(winner[1])
+                if self._screen_conflicts(feat,candidate):
+                    self.pending=None;self.confirmations=0
+                    return Snapshot(self.board.fen(),rect,self.black_bottom,
+                                    'candidate_occupancy_mismatch',False,False)
                 self.board.push(winner[1])
                 self.reference_signature=new_signature
                 self.pending=None;self.confirmations=0;self.out_of_sync=0
@@ -387,6 +461,12 @@ class BoardTracker:
             if candidate==self.pending:self.confirmations+=1
             else:self.pending=candidate;self.confirmations=1
             if self.confirmations>=2:
+                candidate=self.board.copy(stack=False)
+                candidate.push(first);candidate.push(second)
+                if self._screen_conflicts(feat,candidate):
+                    self.pending=None;self.confirmations=0
+                    return Snapshot(self.board.fen(),rect,self.black_bottom,
+                                    'candidate_occupancy_mismatch',False,False)
                 self.board.push(first);self.board.push(second)
                 self.reference_signature=new_signature
                 self.pending=None;self.confirmations=0;self.out_of_sync=0

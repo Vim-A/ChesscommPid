@@ -2,6 +2,7 @@ package com.pel.chessoverlay;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.SharedPreferences;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.media.projection.MediaProjectionManager;
@@ -27,10 +28,14 @@ public final class MainActivity extends Activity {
         root.setPadding(dp(18), dp(30), dp(18), dp(30));
         scroller.addView(root);
         setContentView(scroller);
-        label(root, "CHESS AUTO SCAN v0.4 · TRAINING", 22);
+        label(root, "CHESS AUTO SCAN v0.6 · LEGAL MOVE CHECK", 22);
         label(root, "Deteksi papan dan langkah otomatis dari tangkapan layar Android. " +
                 "Buka Chess.com lalu mulai dari posisi awal permainan. Aplikasi ini bekerja lokal tanpa Termux.", 15);
-        status = label(root, "Pada APK hasil build, Stockfish berjalan lokal. Tekan Mulai Deteksi.", 15);
+        SharedPreferences prefs=getSharedPreferences("training",MODE_PRIVATE);
+        String mode=prefs.getString("mode","training");
+        status = label(root, "Mode aktif: "+("online".equals(mode)?"ONLINE DEMO":"PLAY BOTS")+". Stockfish berjalan lokal.", 15);
+        button(root, "Mode Play Bots / Analysis", () -> setMode("training"));
+        button(root, "Mode Online Demo (pertandingan teman)", () -> setMode("online"));
         button(root, "1. Izinkan tampil di atas aplikasi", this::requestOverlay);
         button(root, "2. Mulai deteksi otomatis (izin tangkap layar)", this::startCaptureRequest);
         button(root, "3. Buka Chess.com", this::openChess);
@@ -39,6 +44,9 @@ public final class MainActivity extends Activity {
             stopService(new Intent(this, OverlayService.class));
             status.setText("Deteksi berhenti. Tidak ada tangkapan layar aktif.");
         });
+        label(root, "MODE ONLINE: Mulai scan SEBELUM pertandingan dimulai, ketika papan masih pada posisi awal. " +
+                "Pindai hanya papan yang tampil di layar. Jika scan kehilangan sinkronisasi, mulai ulang sesi. " +
+                "Mode ini untuk demonstrasi pertandingan yang disetujui kedua pemain, bukan untuk pertandingan kompetitif.",14);
         label(root, "PENTING: Saat Android menanyakan apa yang akan dibagikan, pilih Seluruh layar. " +
                 "Setelah izin aktif, mulai permainan bot dari papan awal agar sistem bisa mempelajari " +
                 "warna dan bentuk bidak. Jangan mengganti tema papan di tengah sesi. " +
@@ -59,6 +67,17 @@ public final class MainActivity extends Activity {
         Button b=new Button(this);b.setText(text);root.addView(b);
         b.setOnClickListener(v->action.run());
     }
+    private void setMode(String mode) {
+        stopService(new Intent(this, CaptureService.class));
+        stopService(new Intent(this, OverlayService.class));
+        getSharedPreferences("training",MODE_PRIVATE).edit()
+                .putString("mode",mode)
+                .remove("best").remove("mid").remove("worst")
+                .remove("fen").remove("scanStatus").apply();
+        status.setText("Mode: "+("online".equals(mode)?"ONLINE DEMO":"PLAY BOTS")+
+                ". Tekan Mulai Deteksi. Mulai dari posisi awal papan.");
+    }
+
     private void requestOverlay() {
         if (Settings.canDrawOverlays(this)) {status.setText("Izin overlay sudah aktif.");return;}
         startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,

@@ -18,6 +18,7 @@ _engine: Optional[chess.engine.SimpleEngine] = None
 _engine_path: Optional[str] = None
 _cached_fen = None
 _cached_lines = []
+_last_opponent_move = None
 
 
 def initialize(path: str):
@@ -63,6 +64,8 @@ def _analyze(board):
         if not pv or score is None: continue
         move = pv[0]
         if move not in board.legal_moves or move.uci() in seen: continue
+        # A legal move in stale FEN can still be impossible on the real screen.
+        if not _tracker.visually_allows(move): continue
         seen.add(move.uci())
         cp = score.pov(board.turn).score(mate_score=100000)
         if cp is None: continue
@@ -75,9 +78,9 @@ def _analyze(board):
     return out
 
 
-def observe(jpeg: bytes) -> str:
+def observe(jpeg: bytes, mode: str = "training") -> str:
     """Returns JSON text to Java. Serialized to avoid racing with engine I/O."""
-    global _cached_fen, _cached_lines
+    global _cached_fen, _cached_lines, _last_opponent_move
     with _lock:
         try:
             raw = jpeg if isinstance(jpeg, bytes) else bytes((int(b) & 255) for b in jpeg)
@@ -89,11 +92,31 @@ def observe(jpeg: bytes) -> str:
                 'moves': [],
                 'trusted': snap.trusted,
             }
+            # The board tracker is screen-based. No Chess.com account, game ID,
+            # API session, or opponent identity is accessed.
+            mode = "online" if mode == "online" else "training"
+            if snap.status in ("tracking_started", "new_game"):
+                _last_opponent_move = None
             # Never show advice for a stale or unconfirmed board state.
             # The side facing the player is the bottom side of the screen.
             my_color = chess.BLACK if snap.black_bottom else chess.WHITE
             my_turn = bool(_tracker.board is not None and _tracker.board.turn == my_color)
-            if not snap.trusted or not my_turn:
+            if (snap.trusted and my_turn and _tracker.board is not None and
+                    (snap.status.startswith("move_") or snap.status.startswith("moves_"))):
+                # The last confirmed move was made by the opposing color.
+                if _tracker.board.move_stack:
+                    _last_opponent_move = _tracker.board.move_stack[-1].uci()
+            result["mode"] = mode
+            result["lastOpponentMove"] = _last_opponent_move or ""
+            # Reject analysis if the actual screen contradicts our internal FEN.
+            visual_ok = bool(_tracker.board is not None and
+                             _tracker.latest_features is not None and
+                             not _tracker._screen_conflicts(_tracker.latest_features,
+                                                            _tracker.board))
+            if snap.trusted and not visual_ok:
+                result['status'] = 'visual_position_mismatch'
+                result['trusted'] = False
+            if not snap.trusted or not my_turn or not visual_ok:
                 _cached_fen, _cached_lines = None, []
                 if snap.trusted and snap.fen and not my_turn:
                     result['status']='waiting_opponent_move'
@@ -105,7 +128,10 @@ def observe(jpeg: bytes) -> str:
                     except Exception as e:
                         result['engine_warning'] = f'{type(e).__name__}: {str(e)[:120]}'
                 if _cached_lines:
+                    # The engine has computed legal alternatives for verified FEN.
                     result['status']='ready_'+str(_tracker.board.fullmove_number)
+                    if mode == "online" and _last_opponent_move:
+                        result['status'] += '_after_' + _last_opponent_move
                 result['moves'] = _cached_lines
             return json.dumps(result, ensure_ascii=False)
         except Exception as e:
@@ -113,11 +139,12 @@ def observe(jpeg: bytes) -> str:
 
 
 def reset() -> str:
-    global _tracker,_cached_fen,_cached_lines
+    global _tracker,_cached_fen,_cached_lines,_last_opponent_move
     with _lock:
         _tracker = BoardTracker()
         _cached_fen = None
         _cached_lines = []
+        _last_opponent_move = None
         return 'reset'
 
 

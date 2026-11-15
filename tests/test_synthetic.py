@@ -97,3 +97,28 @@ for flip in (False,True):
     assert recovered.fen=='e2e4,e7e5',(flip,pending,recovered)
     assert recovered.trusted, recovered
     print('PASS missed exchange',flip,recovered.status)
+
+# Guard test: do not draw a queen arrow through a visually occupied square.
+chess.ROOK, chess.BISHOP, chess.QUEEN = 4, 3, 5
+class QueenPiece:
+    color = chess.WHITE
+    piece_type = chess.QUEEN
+class QueenBoard:
+    def __init__(self): self.legal_moves=[Move('d1d4')]
+    def piece_at(self, sq): return QueenPiece() if sq==chess.square(3,0) else None
+tracker=v.BoardTracker()
+tracker.board=QueenBoard()
+tracker.black_bottom=False
+tracker.prototypes={0:(0.,0.),1:(.4,10.),-1:(.4,-10.)}
+tracker.latest_features=[(0.,0.)]*64
+origin=tracker._screen_index(chess.square(3,0))
+blocker=tracker._screen_index(chess.square(3,1))
+tracker.latest_features[origin]=(.4,10.)
+tracker.latest_features[blocker]=(.4,10.)
+move=tracker.board.legal_moves[0]
+assert not tracker.visually_allows(move)
+assert len(tracker._screen_conflicts(tracker.latest_features,tracker.board))==1
+tracker.latest_features[blocker]=(0.,0.)
+assert tracker.visually_allows(move)
+assert tracker._screen_conflicts(tracker.latest_features,tracker.board)==[]
+print('PASS queen path blocker visual guard')
