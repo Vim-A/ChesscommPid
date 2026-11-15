@@ -9,8 +9,8 @@ android {
         applicationId 'com.pel.chessoverlay'
         minSdk 26
         targetSdk 35
-        versionCode 6
-        versionName '0.6-legal-vision'
+        versionCode 7
+        versionName '0.7-accessibility-probe'
         ndk { abiFilters 'arm64-v8a' }
     }
     packaging {

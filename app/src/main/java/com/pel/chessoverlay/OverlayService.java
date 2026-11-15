@@ -42,7 +42,8 @@ public final class OverlayService extends Service {
         if(s.arrows!=null)s.arrows.invalidate();
         if(s.title!=null) {
             String status=s.getSharedPreferences("training",MODE_PRIVATE).getString("scanStatus","belum mulai");
-            s.title.setText("SCAN: "+status);
+            String mode=s.getSharedPreferences("training",MODE_PRIVATE).getString("mode","training");
+            s.title.setText(("accessibility".equals(mode)?"A11Y":("online".equals(mode)?"ONLINE":"BOT"))+" · SCAN: "+status);
         }
     }
     private void createWindows() {

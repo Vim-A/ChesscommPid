@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Chess Training Overlay</string>
+    <string name="accessibility_description">Membaca kandidat notasi langkah yang diekspos Chess.com untuk pengujian aksesibilitas. Tidak membaca layar atau aplikasi lain.</string>
 </resources>
