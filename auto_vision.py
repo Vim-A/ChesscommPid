@@ -160,6 +160,7 @@ class Snapshot:
     black_bottom: bool
     status: str
     changed: bool
+    trusted: bool = False
 
 
 class BoardTracker:
@@ -173,6 +174,9 @@ class BoardTracker:
         self.latest_image_size=None
         self.frames=0
         self.reset_confirmations=0
+        self.reference_signature=None
+        self.out_of_sync=0
+        self.generation=0
 
     def _init_board(self, feat, rect):
         # White pieces are typically lighter than black pieces, across the
@@ -195,6 +199,9 @@ class BoardTracker:
             self.board=None
             return False
         self.pending=None; self.confirmations=0; self.reset_confirmations=0
+        self.out_of_sync=0
+        self.reference_signature=None
+        self.generation+=1
         return True
 
     def _cost(self, feat, classes):
@@ -207,60 +214,193 @@ class BoardTracker:
                    min(4,((f[1]-self.prototypes[c][1])/light_scale)**2)*.55
                    for f,c in zip(feat,classes))
 
+    @staticmethod
+    def _signature(img, rect):
+        """Background-normalized piece images, robust to board theme and highlights.
+
+        Pixels are sampled relative to the local square background, so a new
+        checkerboard highlight produces much less difference than a moved piece.
+        """
+        x,y,size=rect
+        p=img.load()
+        cell=size/8
+        out=[]
+        for r in range(8):
+            for c in range(8):
+                bg=[]
+                for dx,dy in ((.10,.10),(.16,.10),(.10,.16),(.16,.16)):
+                    bg.append(p[int(x+(c+dx)*cell),int(y+(r+dy)*cell)][:3])
+                base=median_rgb(bg)
+                pixels=[]
+                for v in range(7):
+                    for u in range(7):
+                        px=p[int(x+(c+.20+.10*u)*cell),int(y+(r+.20+.10*v)*cell)][:3]
+                        pixels.extend((int(px[k])-base[k]) for k in range(3))
+                out.append(tuple(pixels))
+        return out
+
+    @staticmethod
+    def _diff(a,b):
+        return [sum(abs(u-v) for u,v in zip(v1,v2))/(len(v1) or 1)
+                for v1,v2 in zip(a,b)]
+
+    def _affected(self, move, board=None):
+        """Square indices that visibly change after a legal move."""
+        def idx(s):
+            f=chess.square_file(s); rank=chess.square_rank(s)
+            return (rank if self.black_bottom else 7-rank)*8 + (7-f if self.black_bottom else f)
+        if board is None:board=self.board
+        result={idx(move.from_square),idx(move.to_square)}
+        if board.is_castling(move):
+            f=chess.square_file(move.to_square)
+            rank=chess.square_rank(move.from_square)
+            home=chess.square(7 if f==6 else 0,rank)
+            dest=chess.square(5 if f==6 else 3,rank)
+            result.update((idx(home),idx(dest)))
+        if board.is_en_passant(move):
+            result.add(idx(move.to_square+(-8 if board.turn==chess.WHITE else 8)))
+        return result
+
+    def _rank_one_move(self, feat, delta):
+        """Find a move supported by changed squares AND plausible occupancy."""
+        cost_now=self._cost(feat,color_map(self.board,self.black_bottom))
+        ranked=[]
+        for move in self.board.legal_moves:
+            cells=self._affected(move)
+            if not cells: continue
+            # A moved piece normally affects its source and destination.
+            visible=sorted((delta[i] for i in cells),reverse=True)
+            if len(visible)<2 or visible[1]<7: continue
+            unwanted=sum(max(0.,v-7) for i,v in enumerate(delta) if i not in cells)
+            nxt=self.board.copy(stack=False); nxt.push(move)
+            cost=self._cost(feat,color_map(nxt,self.black_bottom))
+            evidence=sum(delta[i] for i in cells)-unwanted*1.30
+            improvement=cost_now-cost
+            score=evidence+.15*improvement
+            ranked.append((score,move,cost,improvement))
+        ranked.sort(key=lambda z:z[0],reverse=True)
+        return ranked
+
+    def _rank_two_moves(self, feat, delta, cost_now):
+        """Recover one missed player+bot exchange between screen captures.
+
+        A strict margin and occupancy check avoid inventing two moves from
+        animation or highlights. This is intentionally limited to two plies.
+        """
+        if sum(v>9 for v in delta)<3:
+            return []
+        scored=[]
+        for first in self.board.legal_moves:
+            cells1=self._affected(first)
+            if sum(delta[i] for i in cells1)<16:continue
+            once=self.board.copy(stack=False);once.push(first)
+            for second in once.legal_moves:
+                cells=cells1|self._affected(second,once)
+                if sum(v>9 for i,v in enumerate(delta) if i in cells)<3:continue
+                if sum(delta[i] for i in cells)<32:continue
+                unwanted=sum(max(0.,v-7) for i,v in enumerate(delta) if i not in cells)
+                twice=once.copy(stack=False);twice.push(second)
+                cost=self._cost(feat,color_map(twice,self.black_bottom))
+                improvement=cost_now-cost
+                if improvement<4:continue
+                score=sum(delta[i] for i in cells)-1.4*unwanted+.15*improvement
+                scored.append((score,(first,second),cost,improvement))
+        scored.sort(key=lambda z:z[0],reverse=True)
+        return scored
+
     def observe(self, img):
         self.frames+=1
         if img.mode != 'RGB': img=img.convert('RGB')
         if self.latest_image_size!=img.size:
-            self.latest_image_size=img.size; self.rect=None; self.board=None
+            self.latest_image_size=img.size
+            self.rect=None;self.board=None;self.reference_signature=None
         rect=self.rect
         if rect is not None and (checker_score(img,*rect) < .70):
             rect=None
+        if rect is None: rect=locate_board(img)
         if rect is None:
-            rect=locate_board(img)
-        if rect is None:
-            return Snapshot('',(0,0,0),False,'board_not_found',False)
+            self.pending=None;self.confirmations=0
+            return Snapshot('',(0,0,0),False,'board_not_found',False,False)
         feat=features(img,rect)
         if self.board is None:
             if not initial_setup(feat) or not self._init_board(feat,rect):
-                return Snapshot('',rect,False,'need_start_position',False)
-            return Snapshot(self.board.fen(),rect,self.black_bottom,'tracking_started',True)
-        self.rect=rect
+                return Snapshot('',rect,False,'need_start_position',False,False)
+            self.reference_signature=self._signature(img,rect)
+            return Snapshot(self.board.fen(),rect,self.black_bottom,'tracking_started',True,True)
+
+        if self.rect!=rect:
+            # Board movement or reflow: coordinates are not trustworthy until
+            # the position is captured again. Relearn the visual reference.
+            self.rect=rect
+            self.reference_signature=self._signature(img,rect)
+            self.pending=None;self.confirmations=0
+            return Snapshot(self.board.fen(),rect,self.black_bottom,'board_repositioned',False,False)
+
+        new_signature=self._signature(img,rect)
+        delta=self._diff(self.reference_signature,new_signature)
+        peaks=sorted(delta,reverse=True)
+        peak2=peaks[1]
         baseline=self._cost(feat,color_map(self.board,self.black_bottom))
-        # Do not confuse an ordinary opening (30+ pieces still on their home
-        # rows) with a brand-new game. Compare the *full* starting layout.
-        if (self.board.fullmove_number > 1 or not self.board.turn) and initial_setup(feat):
+
+        # A fresh game requires a complete standard setup and a strong match.
+        if (self.board.fullmove_number>1 or not self.board.turn) and initial_setup(feat):
             initial_cost=self._cost(feat,color_map(chess.Board(),self.black_bottom))
-            if initial_cost + 3.0 < baseline:
+            if initial_cost+3 < baseline:
                 self.reset_confirmations+=1
-                if self.reset_confirmations>=2:
-                    self._init_board(feat,rect)
-                    return Snapshot(self.board.fen(),rect,self.black_bottom,'new_game',True)
+                if self.reset_confirmations>=2 and self._init_board(feat,rect):
+                    self.reference_signature=new_signature
+                    return Snapshot(self.board.fen(),rect,self.black_bottom,'new_game',True,True)
             else:self.reset_confirmations=0
         else:self.reset_confirmations=0
-        ranked=[]
-        for move in self.board.legal_moves:
-            nxt=self.board.copy(stack=False)
-            nxt.push(move)
-            score=self._cost(feat,color_map(nxt,self.black_bottom))
-            ranked.append((score,move.uci()))
-        ranked.sort()
-        if not ranked:
-            return Snapshot(self.board.fen(),rect,self.black_bottom,'game_finished',False)
-        best,uci=ranked[0]
-        second=ranked[1][0] if len(ranked)>1 else baseline+10
-        # Require two consecutive stationary observations of the same legal
-        # transition, and a large enough improvement over the current state.
-        good=(baseline-best>1.25 and second-best>.70)
-        if good:
-            if uci == self.pending:self.confirmations+=1
+
+        # No changed pieces: analyze current *confirmed* position. Do not
+        # mistake benign flicker/coordinate text for an opponent move.
+        if peak2<7.0:
+            self.pending=None;self.confirmations=0;self.out_of_sync=0
+            return Snapshot(self.board.fen(),rect,self.black_bottom,'tracking',False,True)
+
+        ranked=self._rank_one_move(feat,delta)
+        winner=ranked[0] if ranked else None
+        runner_up=ranked[1][0] if len(ranked)>1 else -1e6
+        enough=(winner is not None and winner[0]>16
+                and winner[0]-runner_up>3.0
+                and winner[3]>-16)
+        if enough:
+            uci=winner[1].uci()
+            if uci==self.pending:self.confirmations+=1
             else:self.pending=uci;self.confirmations=1
             if self.confirmations>=2:
-                self.board.push_uci(uci)
-                self.pending=None;self.confirmations=0
-                return Snapshot(self.board.fen(),rect,self.black_bottom,'move_'+uci,True)
-        else:
-            self.pending=None;self.confirmations=0
-        return Snapshot(self.board.fen(),rect,self.black_bottom,'tracking',False)
+                self.board.push(winner[1])
+                self.reference_signature=new_signature
+                self.pending=None;self.confirmations=0;self.out_of_sync=0
+                return Snapshot(self.board.fen(),rect,self.black_bottom,'move_'+uci,True,True)
+            return Snapshot(self.board.fen(),rect,self.black_bottom,'confirming_move',False,False)
+
+        # The opponent may respond between two scans. Only accept a missed
+        # two-ply exchange if several changed squares match one unique pair.
+        pairs=self._rank_two_moves(feat,delta,baseline)
+        pair=pairs[0] if pairs else None
+        pair_second=pairs[1][0] if len(pairs)>1 else -1e6
+        if (pair is not None and pair[0]>36 and pair[0]-pair_second>6):
+            first,second=pair[1]
+            candidate=first.uci()+"|"+second.uci()
+            if candidate==self.pending:self.confirmations+=1
+            else:self.pending=candidate;self.confirmations=1
+            if self.confirmations>=2:
+                self.board.push(first);self.board.push(second)
+                self.reference_signature=new_signature
+                self.pending=None;self.confirmations=0;self.out_of_sync=0
+                return Snapshot(self.board.fen(),rect,self.black_bottom,
+                                'moves_'+first.uci()+'_'+second.uci(),True,True)
+            return Snapshot(self.board.fen(),rect,self.black_bottom,'confirming_two_moves',False,False)
+
+        self.pending=None;self.confirmations=0
+        self.out_of_sync+=1
+        if self.out_of_sync>=3:
+            # This usually means more than one ply was skipped while the app
+            # was inactive. Never display engine arrows for stale FEN.
+            return Snapshot(self.board.fen(),rect,self.black_bottom,'out_of_sync_restart_at_opening',False,False)
+        return Snapshot(self.board.fen(),rect,self.black_bottom,'syncing_position',False,False)
 
 
 def read_image(raw: bytes):

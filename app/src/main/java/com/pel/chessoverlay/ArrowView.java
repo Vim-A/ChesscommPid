@@ -61,14 +61,14 @@ public final class ArrowView extends View {
         float ux = dx / dist, uy = dy / dist;
         float tipX = x2 - ux * cell * .10f, tipY = y2 - uy * cell * .10f;
         float neckX = tipX - ux * cell * .30f, neckY = tipY - uy * cell * .30f;
-        float stroke = Math.max(6f, cell * .13f);
+        float stroke = Math.max(4f, cell * .095f);
         p.setColor(color);
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeCap(Paint.Cap.ROUND);
         p.setStrokeJoin(Paint.Join.ROUND);
         p.setStrokeWidth(stroke);
         c.drawLine(x1, y1, neckX, neckY, p);
-        float wing = cell * .19f;
+        float wing = cell * .15f;
         Path arrow = new Path();
         arrow.moveTo(tipX, tipY);
         arrow.lineTo(neckX - uy * wing, neckY + ux * wing);
@@ -79,7 +79,7 @@ public final class ArrowView extends View {
         float txText = (x1 + neckX) / 2f, tyText = (y1 + neckY) / 2f;
         p.setTextAlign(Paint.Align.CENTER);
         p.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD));
-        p.setTextSize(Math.max(12, cell * .22f));
+        p.setTextSize(Math.max(11, cell * .17f));
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(3);
         p.setColor(0xFF171B24);

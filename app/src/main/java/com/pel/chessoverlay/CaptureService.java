@@ -131,6 +131,11 @@ public final class CaptureService extends Service {
                                         small.compress(Bitmap.CompressFormat.JPEG,82,bytes);
                                         small.recycle();
                                         byte[] jpg=bytes.toByteArray();
+                                        // Remove old recommendations immediately, before processing
+                                        // a new screen frame. The next response must validate FEN.
+                                        sp.edit().putString("scanStatus","checking_position")
+                                                .remove("best").remove("mid").remove("worst").apply();
+                                        ui.post(OverlayService::refresh);
                                         io.execute(()->observe(jpg,(double)ow/newW,(double)oh/newH));
                                     }
                                 } finally {image.close();}
@@ -138,9 +143,9 @@ public final class CaptureService extends Service {
                         }
                     } catch(Exception e) {busy.set(false);}
                     finally {OverlayService.setScanHidden(false);}
-                },170);
+                },200);
             }
-            ui.postDelayed(this,2200);
+            ui.postDelayed(this,900);
         }
     };
     private Bitmap toBitmap(Image image) {
@@ -181,7 +186,8 @@ public final class CaptureService extends Service {
                     .remove("best").remove("mid").remove("worst");
             JSONObject rect=obj.optJSONObject("rect");
             String fen=obj.optString("fen","");
-            if(rect!=null&&rect.optInt("size")>0 && !fen.isEmpty()) {
+            if(obj.optBoolean("trusted",false) && rect!=null
+                    && rect.optInt("size")>0 && !fen.isEmpty()) {
                 edit.putInt("x",(int)Math.round(rect.optDouble("x")*scaleX));
                 edit.putInt("y",(int)Math.round(rect.optDouble("y")*scaleY));
                 edit.putInt("size",(int)Math.round(rect.optDouble("size")*scaleX));

@@ -87,14 +87,25 @@ def observe(jpeg: bytes) -> str:
                 'blackBottom':snap.black_bottom,
                 'rect': {'x': snap.rect[0], 'y': snap.rect[1], 'size': snap.rect[2]},
                 'moves': [],
+                'trusted': snap.trusted,
             }
-            if snap.fen:
+            # Never show advice for a stale or unconfirmed board state.
+            # The side facing the player is the bottom side of the screen.
+            my_color = chess.BLACK if snap.black_bottom else chess.WHITE
+            my_turn = bool(_tracker.board is not None and _tracker.board.turn == my_color)
+            if not snap.trusted or not my_turn:
+                _cached_fen, _cached_lines = None, []
+                if snap.trusted and snap.fen and not my_turn:
+                    result['status']='waiting_opponent_move'
+            elif snap.fen:
                 if snap.changed or _cached_fen != snap.fen:
                     _cached_fen, _cached_lines = snap.fen, []
                     try:
                         _cached_lines = _analyze(_tracker.board)
                     except Exception as e:
                         result['engine_warning'] = f'{type(e).__name__}: {str(e)[:120]}'
+                if _cached_lines:
+                    result['status']='ready_'+str(_tracker.board.fullmove_number)
                 result['moves'] = _cached_lines
             return json.dumps(result, ensure_ascii=False)
         except Exception as e:

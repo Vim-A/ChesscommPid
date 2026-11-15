@@ -27,7 +27,7 @@ public final class MainActivity extends Activity {
         root.setPadding(dp(18), dp(30), dp(18), dp(30));
         scroller.addView(root);
         setContentView(scroller);
-        label(root, "CHESS AUTO SCAN · STANDALONE", 22);
+        label(root, "CHESS AUTO SCAN v0.4 · TRAINING", 22);
         label(root, "Deteksi papan dan langkah otomatis dari tangkapan layar Android. " +
                 "Buka Chess.com lalu mulai dari posisi awal permainan. Aplikasi ini bekerja lokal tanpa Termux.", 15);
         status = label(root, "Pada APK hasil build, Stockfish berjalan lokal. Tekan Mulai Deteksi.", 15);
@@ -42,7 +42,7 @@ public final class MainActivity extends Activity {
         label(root, "PENTING: Saat Android menanyakan apa yang akan dibagikan, pilih Seluruh layar. " +
                 "Setelah izin aktif, mulai permainan bot dari papan awal agar sistem bisa mempelajari " +
                 "warna dan bentuk bidak. Jangan mengganti tema papan di tengah sesi. " +
-                "Jika papan tidak dikenali, panah tidak akan muncul.", 14);
+                "Jika status out_of_sync, mulai sesi baru dari posisi awal. Panah hanya muncul saat posisi terkonfirmasi dan giliranmu.", 14);
         label(root, "Privasi: screenshot hanya diproses di memori HP, tanpa diunggah atau disimpan. " +
                 "Sistem menampilkan notifikasi selama tangkapan layar berjalan.", 13);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {

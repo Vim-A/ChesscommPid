@@ -8,11 +8,17 @@ from PIL import Image, ImageDraw, ImageFont
 chess=types.ModuleType('chess')
 chess.WHITE=True
 chess.square=lambda col,rank: rank*8+col
+chess.square_file=lambda s:s%8
+chess.square_rank=lambda s:s//8
 class Piece:
     def __init__(self,color):self.color=color
 class Move:
     def __init__(self,uci):self.value=uci
     def uci(self):return self.value
+    @property
+    def from_square(self):return (int(self.value[1])-1)*8+'abcdefgh'.index(self.value[0])
+    @property
+    def to_square(self):return (int(self.value[3])-1)*8+'abcdefgh'.index(self.value[2])
 class Board:
     def __init__(self):
         self.pieces={}
@@ -20,6 +26,8 @@ class Board:
             for f in range(8):self.pieces[r*8+f]=Piece(r<=1)
         self.turn=True;self.fullmove_number=1;self.history=[]
     def copy(self,stack=False):return copy.deepcopy(self)
+    def is_castling(self,m):return False
+    def is_en_passant(self,m):return False
     @property
     def legal_moves(self):
         return [Move('e2e4')] if not self.history else ([Move('e7e5')] if len(self.history)==1 else [Move('g1f3')])
@@ -77,3 +85,15 @@ for flip in (False,True):
     restarted=tracker.observe(reset)
     assert restarted.status=='new_game' and restarted.fen=='start',(flip,restarted)
     print('PASS',flip,'rect',found,'transitions',second.status,second_black.status,restarted.status)
+
+# Missed two moves: the scan saw the initial setup, then both sides moved.
+for flip in (False,True):
+    board=Board(); tracker=v.BoardTracker()
+    tracker.observe(render(board,flip))
+    board.push_uci('e2e4'); board.push_uci('e7e5')
+    position=render(board,flip)
+    pending=tracker.observe(position)
+    recovered=tracker.observe(position)
+    assert recovered.fen=='e2e4,e7e5',(flip,pending,recovered)
+    assert recovered.trusted, recovered
+    print('PASS missed exchange',flip,recovered.status)
