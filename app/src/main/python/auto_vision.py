@@ -176,6 +176,7 @@ class BoardTracker:
         self.reset_confirmations=0
         self.reference_signature=None
         self.out_of_sync=0
+        self.opening_confirmations=0
         self.generation=0
         self.latest_features=None
 
@@ -201,6 +202,7 @@ class BoardTracker:
             return False
         self.pending=None; self.confirmations=0; self.reset_confirmations=0
         self.out_of_sync=0
+        self.opening_confirmations=0
         self.reference_signature=None
         self.generation+=1
         return True
@@ -428,16 +430,26 @@ class BoardTracker:
         peak2=peaks[1]
         baseline=self._cost(feat,color_map(self.board,self.black_bottom))
 
-        # A fresh game requires a complete standard setup and a strong match.
-        if (self.board.fullmove_number>1 or not self.board.turn) and initial_setup(feat):
+        opening_detected = initial_setup(feat)
+        if opening_detected and self.board.fullmove_number > 1:
             initial_cost=self._cost(feat,color_map(chess.Board(),self.black_bottom))
-            if initial_cost+3 < baseline:
-                self.reset_confirmations+=1
-                if self.reset_confirmations>=2 and self._init_board(feat,rect):
-                    self.reference_signature=new_signature
-                    return Snapshot(self.board.fen(),rect,self.black_bottom,'new_game',True,True)
-            else:self.reset_confirmations=0
-        else:self.reset_confirmations=0
+            if initial_cost <= baseline + 8:
+                self.opening_confirmations += 1
+            else:
+                self.opening_confirmations = 0
+            if self.opening_confirmations >= 2:
+                self.board = None
+                self.pending = None
+                self.confirmations = 0
+                self.out_of_sync = 0
+                self.reset_confirmations = 0
+                self.reference_signature = None
+                if self._init_board(feat, rect):
+                    self.reference_signature = new_signature
+                    return Snapshot(self.board.fen(), rect, self.black_bottom, 'new_game', True, True)
+        else:
+            self.opening_confirmations = 0
+            self.reset_confirmations = 0
 
         # No changed pieces: analyze current *confirmed* position. Do not
         # mistake benign flicker/coordinate text for an opponent move.

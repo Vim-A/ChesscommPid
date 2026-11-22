@@ -28,43 +28,18 @@ public final class MainActivity extends Activity {
         root.setPadding(dp(18), dp(30), dp(18), dp(30));
         scroller.addView(root);
         setContentView(scroller);
-        label(root, "CHESS AUTO SCAN v0.7 · ACCESSIBILITY PROBE", 22);
-        label(root, "Deteksi papan dan langkah otomatis dari tangkapan layar Android. " +
-                "Buka Chess.com lalu mulai dari posisi awal permainan. Aplikasi ini bekerja lokal tanpa Termux.", 15);
+        label(root, "CHESS AUTO SCAN", 24);
         SharedPreferences prefs=getSharedPreferences("training",MODE_PRIVATE);
         String mode=prefs.getString("mode","training");
-        status = label(root, "Mode aktif: "+("accessibility".equals(mode)?"ACCESSIBILITY TEXT TEST":("online".equals(mode)?"ONLINE DEMO":"PLAY BOTS"))+".", 15);
-        button(root, "Mode Play Bots / Analysis", () -> setMode("training"));
-        button(root, "Mode Online Demo (pertandingan teman)", () -> setMode("online"));
-        button(root, "Mode baca notasi (tanpa screenshot)", this::enableTextMode);
-        button(root, "Buka pengaturan Accessibility HP", () ->
-                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
-        button(root, "Lihat hasil baca notasi", () -> {
-            SharedPreferences x=getSharedPreferences("training",MODE_PRIVATE);
-            status.setText("Status: "+x.getString("scanStatus","belum aktif")+
-                    " | Kandidat: "+x.getString("a11yCandidate","belum ada"));
-        });
-        button(root, "1. Izinkan tampil di atas aplikasi", this::requestOverlay);
-        button(root, "2. Mulai deteksi otomatis (izin tangkap layar)", this::startCaptureRequest);
-        button(root, "3. Buka Chess.com", this::openChess);
+        status = label(root, "Mode aktif: "+("online".equals(mode)?"REVIEW":"PLAY BOTS"), 15);
+        button(root, "Izinkan tampil di atas aplikasi", this::requestOverlay);
+        button(root, "Mulai deteksi otomatis", this::startCaptureRequest);
+        button(root, "Buka Chess.com", this::openChess);
         button(root, "Hentikan deteksi & overlay", () -> {
             stopService(new Intent(this, CaptureService.class));
             stopService(new Intent(this, OverlayService.class));
-            status.setText("Deteksi berhenti. Tidak ada tangkapan layar aktif.");
+            status.setText("Deteksi berhenti.");
         });
-        label(root, "MODE TEKS (eksperimen): aktifkan layanan Chess Auto Scan di Pengaturan > Aksesibilitas. " +
-                "Buka Chess.com dan lihat status kandidat notasi. Jika a11y_no_move_text, aplikasi " +
-                "Chess.com tidak mengekspos notasi yang bisa dibaca oleh layanan ini. " +
-                "Kandidat bukan langkah yang terverifikasi. Mode ini TIDAK mengaktifkan panah Stockfish.", 14);
-        label(root, "MODE ONLINE: Mulai scan SEBELUM pertandingan dimulai, ketika papan masih pada posisi awal. " +
-                "Pindai hanya papan yang tampil di layar. Jika scan kehilangan sinkronisasi, mulai ulang sesi. " +
-                "Mode ini untuk demonstrasi pertandingan yang disetujui kedua pemain, bukan untuk pertandingan kompetitif.",14);
-        label(root, "PENTING: Saat Android menanyakan apa yang akan dibagikan, pilih Seluruh layar. " +
-                "Setelah izin aktif, mulai permainan bot dari papan awal agar sistem bisa mempelajari " +
-                "warna dan bentuk bidak. Jangan mengganti tema papan di tengah sesi. " +
-                "Jika status out_of_sync, mulai sesi baru dari posisi awal. Panah hanya muncul saat posisi terkonfirmasi dan giliranmu.", 14);
-        label(root, "Privasi: screenshot hanya diproses di memori HP, tanpa diunggah atau disimpan. " +
-                "Sistem menampilkan notifikasi selama tangkapan layar berjalan.", 13);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 15);
         }
@@ -76,7 +51,11 @@ public final class MainActivity extends Activity {
         t.setPadding(0,dp(9),0,dp(9));root.addView(t);return t;
     }
     private void button(LinearLayout root,String text,Runnable action) {
-        Button b=new Button(this);b.setText(text);root.addView(b);
+        Button b=new Button(this);
+        b.setText(text);
+        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1, -2);
+        params.setMargins(0, dp(6), 0, dp(6));
+        root.addView(b, params);
         b.setOnClickListener(v->action.run());
     }
     private void setMode(String mode) {

@@ -183,7 +183,8 @@ public final class CaptureService extends Service {
             String warning=obj.optString("engine_warning","");
             if(!warning.isEmpty())status += " | engine: " + warning;
             SharedPreferences.Editor edit=sp.edit().putString("scanStatus",status)
-                     .remove("best").remove("mid").remove("worst").remove("pvText");
+                     .remove("best").remove("mid").remove("worst").remove("pvText")
+                     .remove("fen").remove("analysisId");
 
             JSONObject rect=obj.optJSONObject("rect");
             String fen=obj.optString("fen","");

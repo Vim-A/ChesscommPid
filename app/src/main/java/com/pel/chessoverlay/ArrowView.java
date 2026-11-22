@@ -45,12 +45,44 @@ public final class ArrowView extends View {
             prefs.getString(KEYS[1], ""),
             prefs.getString(KEYS[2], "")
         };
+        boolean useDotMarkers = prefs.getBoolean("useDotMarkers", true);
         for (int i = moves.length - 1; i >= 0; i--) {
             if (moves[i] != null && moves[i].matches("[a-h][1-8][a-h][1-8][qrbn]?")) {
                 String score = prefs.getString(KEYS[i] + "Score", "");
-                drawArrow(canvas, x, y, width, moves[i], LABELS[i], score, COLORS[i], blackBottom);
+                if (useDotMarkers) {
+                    drawMarker(canvas, x, y, width, moves[i], LABELS[i], score, COLORS[i], blackBottom);
+                } else {
+                    drawArrow(canvas, x, y, width, moves[i], LABELS[i], score, COLORS[i], blackBottom);
+                }
             }
         }
+    }
+
+    private void drawMarker(Canvas c, float x, float y, float size, String move,
+                            String label, String score, int color, boolean blackBottom) {
+        float cell = size / 8f;
+        float cx = x + (file(move.charAt(2), blackBottom) + .5f) * cell;
+        float cy = y + (rank(move.charAt(3), blackBottom) + .5f) * cell;
+        float radius = Math.max(8f, cell * .19f);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(color);
+        c.drawCircle(cx, cy, radius, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(Math.max(2f, cell * .035f));
+        p.setColor(0xCC101820);
+        c.drawCircle(cx, cy, radius, p);
+        p.setTextAlign(Paint.Align.CENTER);
+        p.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD));
+        p.setTextSize(Math.max(10, cell * .16f));
+        String text = score.isEmpty() ? label : label + " (" + score + ")";
+        float labelY = cy - radius - Math.max(5, cell * .08f);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(3);
+        p.setColor(0xEE101820);
+        c.drawText(text, cx, labelY, p);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(color);
+        c.drawText(text, cx, labelY, p);
     }
 
     private void drawArrow(Canvas c, float x, float y, float size, String m,

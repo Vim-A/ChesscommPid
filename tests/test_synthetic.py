@@ -101,6 +101,7 @@ for flip in (False,True):
     tracker.observe(reset)
     restarted=tracker.observe(reset)
     assert restarted.status=='new_game' and restarted.fen=='start',(flip,restarted)
+    assert tracker.out_of_sync == 0 and tracker.pending is None
     print('PASS',flip,'rect',found,'transitions',second.status,second_black.status,restarted.status)
 
 # Missed two moves: the scan saw the initial setup, then both sides moved.

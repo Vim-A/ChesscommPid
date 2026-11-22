@@ -120,7 +120,17 @@ def observe(jpeg: bytes, mode: str = "training") -> str:
             # The board tracker is screen-based. No Chess.com account, game ID,
             # API session, or opponent identity is accessed.
             mode = "online" if mode == "online" else "training"
-            if snap.status in ("tracking_started", "new_game"):
+            if snap.status == "new_game":
+                _cached_fen = None
+                _cached_lines = []
+                _last_opponent_move = None
+                result['analysisId'] = ''
+                result['fen'] = ''
+                result['trusted'] = False
+                result['status'] = 'waiting_for_opening'
+            elif snap.status == "tracking_started":
+                _cached_fen = None
+                _cached_lines = []
                 _last_opponent_move = None
             # Never show advice for a stale or unconfirmed board state.
             # The side facing the player is the bottom side of the screen.
