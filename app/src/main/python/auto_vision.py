@@ -227,12 +227,35 @@ class BoardTracker:
         r, c = divmod(square, 8)
         return (r if self.black_bottom else 7-r) * 8 + (7-c if self.black_bottom else c)
 
-    def _screen_conflicts(self, feat, board):
-        """Detect positions whose visual occupancy disagrees with legal board."""
+    def verify_observed_position(self, feat=None, board=None):
+        """Return a complete occupancy audit before engine analysis.
+
+        Screenshot heuristics cannot identify piece type reliably, so this audit
+        reports square-level occupancy agreement and leaves type validation to
+        legal transition reconstruction.
+        """
+        feat = self.latest_features if feat is None else feat
+        board = self.board if board is None else board
+        if feat is None or board is None:
+            return {'verified': False, 'reason': 'missing_observation', 'conflicts': list(range(64))}
         observed = self._screen_occupancy(feat)
         model = color_map(board, self.black_bottom)
-        return [i for i, seen in enumerate(observed)
-                if seen is not None and bool(seen) != bool(model[i])]
+        conflicts = [
+            {'screen_index': index, 'expected_occupied': bool(model[index]), 'observed': seen}
+            for index, seen in enumerate(observed)
+            if seen is not None and bool(seen) != bool(model[index])
+        ]
+        return {
+            'verified': not conflicts,
+            'orientation_black_bottom': self.black_bottom,
+            'squares_checked': 64,
+            'conflicts': conflicts,
+            'fen': board.fen() if hasattr(board, 'fen') else '',
+        }
+
+    def _screen_conflicts(self, feat, board):
+        """Detect positions whose visual occupancy disagrees with legal board."""
+        return [item['screen_index'] for item in self.verify_observed_position(feat, board)['conflicts']]
 
     def visually_allows(self, move):
         """Final screenshot cross-check for an engine candidate.

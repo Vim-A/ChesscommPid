@@ -183,7 +183,8 @@ public final class CaptureService extends Service {
             String warning=obj.optString("engine_warning","");
             if(!warning.isEmpty())status += " | engine: " + warning;
             SharedPreferences.Editor edit=sp.edit().putString("scanStatus",status)
-                    .remove("best").remove("mid").remove("worst");
+                     .remove("best").remove("mid").remove("worst").remove("pvText");
+
             JSONObject rect=obj.optJSONObject("rect");
             String fen=obj.optString("fen","");
             if(obj.optBoolean("trusted",false) && rect!=null
@@ -193,16 +194,30 @@ public final class CaptureService extends Service {
                 edit.putInt("size",(int)Math.round(rect.optDouble("size")*scaleX));
                 edit.putBoolean("blackBottom",obj.optBoolean("blackBottom",false));
                 edit.putBoolean("border",false);
-                edit.putString("fen",fen);
-                JSONArray moves=obj.optJSONArray("moves");
-                if(moves!=null)for(int i=0;i<moves.length();i++){
-                    JSONObject mv=moves.optJSONObject(i);
-                    if(mv==null)continue;
-                    String label=mv.optString("label",""),uci=mv.optString("uci","");
-                    String key="BEST".equals(label)?"best":"MID".equals(label)?"mid":"WORST".equals(label)?"worst":null;
-                    if(key!=null&&uci.matches("[a-h][1-8][a-h][1-8][qrbn]?"))edit.putString(key,uci);
-                }
-            }
+                 edit.putString("fen",fen);
+                 edit.putString("analysisId",obj.optString("analysisId",fen));
+                 JSONArray moves=obj.optJSONArray("moves");
+                 StringBuilder pvText=new StringBuilder("PV (engine line, not guaranteed):");
+                 if(moves!=null)for(int i=0;i<moves.length()&&i<3;i++){
+                     JSONObject mv=moves.optJSONObject(i);
+                     if(mv==null)continue;
+                     String uci=mv.optString("uci","");
+                     String key=i==0?"best":i==1?"mid":"worst";
+                     if(uci.matches("[a-h][1-8][a-h][1-8][qrbn]?")) {
+                         edit.putString(key,uci);
+                         edit.putString(key+"Score", formatScore(mv));
+                         pvText.append("\\n").append(i == 0 ? "BEST " : "ALT ").append(mv.optString("san", uci));
+                         JSONArray line=mv.optJSONArray("pv");
+                         if(line!=null) for(int j=1;j<line.length()&&j<5;j++) {
+                             JSONObject step=line.optJSONObject(j);
+                             if(step!=null) pvText.append(" ").append(step.optString("san", step.optString("uci", "")));
+                         }
+                     }
+                  }
+                  edit.putString("pvText", pvText.toString());
+
+             }
+
             edit.apply();
             ui.post(OverlayService::refresh);
         } catch(Exception ex) {
@@ -213,6 +228,12 @@ public final class CaptureService extends Service {
         } finally {
             busy.set(false);
         }
+    }
+    private String formatScore(JSONObject move) {
+        if (move.has("mate") && !move.isNull("mate")) {
+            return "M" + move.optInt("mate");
+        }
+        return String.format(java.util.Locale.US, "%+.2f", move.optDouble("cp", 0) / 100.0);
     }
     @Override public void onDestroy() {
         stopped=true;ui.removeCallbacks(loop);

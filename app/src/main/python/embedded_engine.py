@@ -44,15 +44,28 @@ def _get_engine():
     return _engine
 
 
-def _analyze(board):
-    legal = board.legal_moves.count()
+def _validated_pv(board, pv, max_plies=5):
+    probe = board.copy(stack=True)
+    result = []
+    for move in list(pv)[:max_plies]:
+        if move not in probe.legal_moves:
+            return None
+        result.append({
+            'uci': move.uci(),
+            'san': probe.san(move),
+        })
+        probe.push(move)
+    return result
+
+
+def _analyze(board, multipv=5, max_plies=5):
+    if board is None or not board.is_valid():
+        raise ValueError('Posisi FEN tidak valid')
+    legal = list(board.legal_moves)
     if not legal:
         return []
-    # Analysis evaluates several candidate moves. "WORST" means worst *of
-    # evaluated moves*, not a mathematically proven worst legal move.
-    n = min(legal, 4)
     raw = _get_engine().analyse(
-        board, chess.engine.Limit(time=0.65), multipv=n,
+        board, chess.engine.Limit(time=0.65), multipv=min(len(legal), multipv),
         info=chess.engine.INFO_SCORE | chess.engine.INFO_PV | chess.engine.INFO_BASIC,
     )
     lines = raw if isinstance(raw, list) else [raw]
@@ -61,21 +74,33 @@ def _analyze(board):
     for item in lines:
         pv = item.get('pv')
         score = item.get('score')
-        if not pv or score is None: continue
+        if not pv or score is None:
+            continue
         move = pv[0]
-        if move not in board.legal_moves or move.uci() in seen: continue
-        # A legal move in stale FEN can still be impossible on the real screen.
-        if not _tracker.visually_allows(move): continue
-        seen.add(move.uci())
+        if move not in board.legal_moves or move.uci() in seen:
+            continue
+        if not _tracker.visually_allows(move):
+            continue
+        continuation = _validated_pv(board, pv, max_plies)
+        if not continuation:
+            continue
         cp = score.pov(board.turn).score(mate_score=100000)
-        if cp is None: continue
-        choices.append({'uci': move.uci(), 'cp': cp, 'san':board.san(move)})
+        if cp is None:
+            continue
+        choices.append({
+            'uci': move.uci(),
+            'san': board.san(move),
+            'cp': cp,
+            'mate': score.pov(board.turn).mate(),
+            'pv': continuation,
+            'depth': item.get('depth', 0),
+        })
+        seen.add(move.uci())
     choices.sort(key=lambda x: x['cp'], reverse=True)
-    out = []
-    if choices: out.append(dict(label='BEST', **choices[0]))
-    if len(choices) > 2: out.append(dict(label='MID', **choices[len(choices)//2]))
-    if len(choices) > 1: out.append(dict(label='WORST', **choices[-1]))
-    return out
+    for index, choice in enumerate(choices):
+        choice['label'] = 'BEST' if index == 0 else 'ALTERNATIVE'
+        choice['delta_cp'] = choice['cp'] - choices[0]['cp']
+    return choices
 
 
 def observe(jpeg: bytes, mode: str = "training") -> str:
@@ -121,6 +146,11 @@ def observe(jpeg: bytes, mode: str = "training") -> str:
                 if snap.trusted and snap.fen and not my_turn:
                     result['status']='waiting_opponent_move'
             elif snap.fen:
+                if _tracker.board is None or not _tracker.board.is_valid():
+                    result['status'] = 'invalid_position'
+                    result['trusted'] = False
+                    _cached_fen, _cached_lines = None, []
+                    return json.dumps(result, ensure_ascii=False)
                 if snap.changed or _cached_fen != snap.fen:
                     _cached_fen, _cached_lines = snap.fen, []
                     try:

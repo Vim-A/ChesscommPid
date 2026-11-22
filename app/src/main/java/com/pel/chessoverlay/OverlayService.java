@@ -12,6 +12,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 /** Non-touchable arrows. Floating label can be dragged; the screenshot capture hides it. */
@@ -21,7 +22,9 @@ public final class OverlayService extends Service {
     private ArrowView arrows;
     private LinearLayout bubble;
     private TextView title;
+    private TextView pv;
     private WindowManager.LayoutParams bubbleParams;
+    private boolean pvExpanded;
 
     @Override public int onStartCommand(Intent intent,int flags,int startId) {
         if(!Settings.canDrawOverlays(this)){stopSelf();return START_NOT_STICKY;}
@@ -43,8 +46,15 @@ public final class OverlayService extends Service {
         if(s.title!=null) {
             String status=s.getSharedPreferences("training",MODE_PRIVATE).getString("scanStatus","belum mulai");
             String mode=s.getSharedPreferences("training",MODE_PRIVATE).getString("mode","training");
-            s.title.setText(("accessibility".equals(mode)?"A11Y":("online".equals(mode)?"ONLINE":"BOT"))+" · SCAN: "+status);
+            s.title.setText(("accessibility".equals(mode)?"A11Y":("online".equals(mode)?"REVIEW":"BOT"))+" · "+status);
+            if (s.pv != null) {
+                s.pv.setText(s.pvText(s.getSharedPreferences("training", MODE_PRIVATE)));
+                s.pv.setVisibility(s.pvExpanded ? View.VISIBLE : View.GONE);
+            }
         }
+    }
+    private String pvText(SharedPreferences preferences) {
+        return preferences.getString("pvText", "PV belum tersedia");
     }
     private void createWindows() {
         wm=(WindowManager)getSystemService(Context.WINDOW_SERVICE);
@@ -66,6 +76,13 @@ public final class OverlayService extends Service {
         title.setText("SCAN: menunggu");
         title.setPadding(9,8,9,8);
         bubble.addView(title);
+        pv=new TextView(this);
+        pv.setTextColor(0xFFE5F4F7);
+        pv.setTextSize(11);
+        pv.setPadding(9,4,9,8);
+        pv.setVisibility(View.GONE);
+        bubble.addView(pv);
+        title.setOnClickListener(v -> { pvExpanded = !pvExpanded; refresh(); });
         bubbleParams=new WindowManager.LayoutParams(-2,-2,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,PixelFormat.TRANSLUCENT);

@@ -26,6 +26,7 @@ chess.square_rank=lambda s:s//8
 class Piece:
     def __init__(self,color):self.color=color
 class Move:
+
     def __init__(self,uci):self.value=uci
     def uci(self):return self.value
     @property
@@ -138,3 +139,17 @@ tracker.latest_features[blocker]=(0.,0.)
 assert tracker.visually_allows(move)
 assert tracker._screen_conflicts(tracker.latest_features,tracker.board)==[]
 print('PASS queen path blocker visual guard')
+
+for black_bottom in (False, True):
+    for square in range(64):
+        screen = v.BoardTracker()._screen_index
+        tracker = v.BoardTracker()
+        tracker.black_bottom = black_bottom
+        row = square // 8
+        col = square % 8
+        screen_index = tracker._screen_index(square)
+        expected_row = row if black_bottom else 7 - row
+        expected_col = 7 - col if black_bottom else col
+        assert screen_index == expected_row * 8 + expected_col
+ print('PASS all square orientation mappings')
+

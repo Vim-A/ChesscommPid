@@ -12,9 +12,9 @@ import android.view.View;
 public final class ArrowView extends View {
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final SharedPreferences prefs;
-    private static final String[] LABELS = {"BEST", "MID", "WORST"};
+    private static final String[] LABELS = {"BEST", "ALT 1", "ALT 2"};
     private static final String[] KEYS = {"best", "mid", "worst"};
-    private static final int[] COLORS = {0xFF20BF85, 0xFFFFC247, 0xFFFF6174};
+    private static final int[] COLORS = {0xFF16C7E8, 0xFFFFC247, 0xFFFF5264};
 
     public ArrowView(Context context) {
         super(context);
@@ -30,12 +30,16 @@ public final class ArrowView extends View {
         float width = prefs.getInt("size", 400);
         if (width < 80) return;
         boolean blackBottom = prefs.getBoolean("blackBottom", false);
+        if ("online".equals(prefs.getString("mode", "training"))) return;
         if (prefs.getBoolean("border", false)) {
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(3);
             p.setColor(0xFF00BBD4);
             canvas.drawRect(x, y, x + width, y + width, p);
         }
+        String activeFen = prefs.getString("fen", "");
+        String analysisId = prefs.getString("analysisId", "");
+        if (activeFen.isEmpty() || !activeFen.equals(analysisId)) return;
         String[] moves = {
             prefs.getString(KEYS[0], ""),
             prefs.getString(KEYS[1], ""),
@@ -43,13 +47,14 @@ public final class ArrowView extends View {
         };
         for (int i = moves.length - 1; i >= 0; i--) {
             if (moves[i] != null && moves[i].matches("[a-h][1-8][a-h][1-8][qrbn]?")) {
-                drawArrow(canvas, x, y, width, moves[i], LABELS[i], COLORS[i], blackBottom);
+                String score = prefs.getString(KEYS[i] + "Score", "");
+                drawArrow(canvas, x, y, width, moves[i], LABELS[i], score, COLORS[i], blackBottom);
             }
         }
     }
 
     private void drawArrow(Canvas c, float x, float y, float size, String m,
-                           String label, int color, boolean blackBottom) {
+                           String label, String score, int color, boolean blackBottom) {
         float cell = size / 8f;
         float fx = file(m.charAt(0), blackBottom), tx = file(m.charAt(2), blackBottom);
         float fy = rank(m.charAt(1), blackBottom), ty = rank(m.charAt(3), blackBottom);
@@ -83,10 +88,11 @@ public final class ArrowView extends View {
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(3);
         p.setColor(0xFF171B24);
-        c.drawText(label, txText, tyText - 7, p);
+        String text = score.isEmpty() ? label : label + " " + score;
+        c.drawText(text, txText, tyText - 7, p);
         p.setColor(color);
         p.setStyle(Paint.Style.FILL);
-        c.drawText(label, txText, tyText - 7, p);
+        c.drawText(text, txText, tyText - 7, p);
     }
 
     private int file(char f, boolean blackBottom) {

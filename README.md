@@ -40,7 +40,13 @@ If GitHub's workflow fails, open the failed step's logs. Typical causes include 
 - `python -m py_compile` for the two embedded Python modules: successful.
 - `python tests/test_synthetic.py`: successful for both board orientations, including move tracking and new-game detection.
 
-**Not tested yet:** compiling a real APK, app launch, MediaProjection service and on-device visual detection in the Chess.com app, Stockfish execution through Android ProcessBuilder, battery/performance measurements. Do not treat the ZIP itself as a ready-to-install APK.
+**Not tested yet:** compiling a real APK, app launch, MediaProjection service and on-device visual detection in the Chess.com app, Stockfish execution through Android ProcessBuilder, battery/performance measurements. Computer vision accuracy on genuine Chess.com screenshots is **NOT MEASURED**. Do not treat the ZIP itself as a ready-to-install APK.
+
+## Phase 3 device validation protocol
+
+Use Play Bots and Analysis separately. Capture frames at the initial position, after one move, after two consecutive moves, after board rotation, during animation, and after returning to a stable position. For each frame record board localization error in pixels, occupied-square precision/recall, full piece reconstruction result, detected move, engine response latency, and whether any displayed move was illegal. Count a frame as a full-position success only when every piece, color, side to move, orientation, and FEN field match the known board. Synthetic tests must be reported separately from these device measurements.
+
+Recommendations are disabled for `online` mode. Percentages remain disabled because the current opponent model is not calibrated. The collapsible PV panel shows engine continuation only and does not promise an opponent response.
 
 ## Third-party software
 
