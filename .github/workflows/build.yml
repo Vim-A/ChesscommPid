@@ -57,7 +57,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install --disable-pip-version-check Pillow==11.1.0
+          python -m pip install --disable-pip-version-check Pillow==11.0.0
 
       - name: Run Python regression tests
         shell: bash

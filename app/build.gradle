@@ -29,7 +29,7 @@ chaquopy {
         version = '3.13'
         pip {
             install 'python-chess==1.999'
-            install 'Pillow==11.1.0'
+            install 'Pillow==11.0.0'
         }
     }
 }
