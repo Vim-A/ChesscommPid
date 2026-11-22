@@ -46,8 +46,13 @@ public final class OverlayService extends Service {
         if(s.arrows!=null)s.arrows.invalidate();
         if(s.title!=null) {
             String status=s.getSharedPreferences("training",MODE_PRIVATE).getString("scanStatus","belum mulai");
-            String mode=s.getSharedPreferences("training",MODE_PRIVATE).getString("mode","training");
-            String prefix="accessibility".equals(mode)?"A11Y":("online".equals(mode)?"REVIEW":"BOT");
+            SharedPreferences preferences=s.getSharedPreferences("training",MODE_PRIVATE);
+            String mode=preferences.getString("gameMode", "");
+            if (mode.isEmpty()) {
+                String legacy=preferences.getString("mode", "training");
+                mode="online".equals(legacy)?"ONLINE":("accessibility".equals(legacy)?"ACCESSIBILITY":"PLAY_BOTS");
+            }
+            String prefix="ONLINE".equals(mode)?"ONLINE":("ANALYSIS".equals(mode)?"ANALYSIS":("POST_GAME_REVIEW".equals(mode)?"REVIEW":("ACCESSIBILITY".equals(mode)?"A11Y":"BOT")));
             s.title.setText(prefix+" · "+status);
             if (s.pv != null) {
                 s.pv.setText(s.pvText(s.getSharedPreferences("training", MODE_PRIVATE)));

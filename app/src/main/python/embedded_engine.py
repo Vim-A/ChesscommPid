@@ -122,6 +122,7 @@ def observe(jpeg: bytes, mode: str = "training") -> str:
             # The board tracker is screen-based. No Chess.com account, game ID,
             # API session, or opponent identity is accessed.
             mode = "online" if mode == "online" else "training"
+            result['gameMode'] = 'ONLINE' if mode == 'online' else 'PLAY_BOTS'
             if snap.status == "new_game":
                 _cached_fen = None
                 _cached_lines = []

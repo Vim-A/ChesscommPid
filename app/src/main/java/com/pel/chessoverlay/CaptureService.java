@@ -169,9 +169,14 @@ public final class CaptureService extends Service {
                 Python.getInstance().getModule("embedded_engine").callAttr("reset");
                 pythonInitialized=true;
             }
-            String activeMode=sp.getString("mode","training");
+            String activeMode=sp.getString("gameMode", "");
+            if (activeMode.isEmpty()) {
+                String legacy=sp.getString("mode", "training");
+                activeMode="online".equals(legacy)?"ONLINE":"PLAY_BOTS";
+            }
+            String backendMode="ONLINE".equals(activeMode)?"online":"training";
             String result=Python.getInstance().getModule("embedded_engine")
-                    .callAttr("observe", jpeg, activeMode).toString();
+                    .callAttr("observe", jpeg, backendMode).toString();
             JSONObject obj=new JSONObject(result);
             if(!obj.optBoolean("ok",false)) {
                 String error=obj.optString("error","unknown_error");
