@@ -151,5 +151,4 @@ for black_bottom in (False, True):
         expected_row = row if black_bottom else 7 - row
         expected_col = 7 - col if black_bottom else col
         assert screen_index == expected_row * 8 + expected_col
- print('PASS all square orientation mappings')
-
+    print('PASS all square orientation mappings')
