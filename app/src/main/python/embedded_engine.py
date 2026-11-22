@@ -6,6 +6,7 @@ Screenshots remain in app RAM and are never written to disk.
 import json
 import os
 import threading
+import time
 from typing import Optional
 
 import chess
@@ -17,8 +18,10 @@ _tracker = BoardTracker()
 _engine: Optional[chess.engine.SimpleEngine] = None
 _engine_path: Optional[str] = None
 _cached_fen = None
+_cached_key = None
 _cached_lines = []
 _last_opponent_move = None
+_last_timings = {}
 
 
 def initialize(path: str):
@@ -38,8 +41,8 @@ def _get_engine():
             raise RuntimeError('Engine belum disiapkan')
         _engine = chess.engine.SimpleEngine.popen_uci(_engine_path, timeout=15)
         cfg = {}
-        if 'Threads' in _engine.options: cfg['Threads'] = 1
-        if 'Hash' in _engine.options: cfg['Hash'] = 16
+        if 'Threads' in _engine.options: cfg['Threads'] = max(1, min(2, os.cpu_count() or 1))
+        if 'Hash' in _engine.options: cfg['Hash'] = 32
         if cfg: _engine.configure(cfg)
     return _engine
 
@@ -58,14 +61,14 @@ def _validated_pv(board, pv, max_plies=5):
     return result
 
 
-def _analyze(board, multipv=5, max_plies=5):
+def _analyze(board, multipv=3, max_plies=5, time_limit=0.35):
     if board is None or not board.is_valid():
         raise ValueError('Posisi FEN tidak valid')
     legal = list(board.legal_moves)
     if not legal:
         return []
     raw = _get_engine().analyse(
-        board, chess.engine.Limit(time=0.65), multipv=min(len(legal), multipv),
+        board, chess.engine.Limit(time=time_limit), multipv=min(len(legal), multipv),
         info=chess.engine.INFO_SCORE | chess.engine.INFO_PV | chess.engine.INFO_BASIC,
     )
     lines = raw if isinstance(raw, list) else [raw]
@@ -105,15 +108,20 @@ def _analyze(board, multipv=5, max_plies=5):
 
 def observe(jpeg: bytes, mode: str = "training") -> str:
     """Returns JSON text to Java. Serialized to avoid racing with engine I/O."""
-    global _cached_fen, _cached_lines, _last_opponent_move
+    global _cached_fen, _cached_key, _cached_lines, _last_opponent_move, _last_timings
     with _lock:
         try:
+            started = time.perf_counter()
             raw = jpeg if isinstance(jpeg, bytes) else bytes((int(b) & 255) for b in jpeg)
-            snap = _tracker.observe(read_image(raw))
+            image_started = time.perf_counter()
+            image = read_image(raw)
+            snap = _tracker.observe(image)
+            detection_ms = (time.perf_counter() - image_started) * 1000
             diagnostic = _tracker.verify_observed_position()
             result = {
                 'ok': True, 'analysisId': snap.fen, 'status': snap.status, 'fen':snap.fen,
                 'diagnostic': diagnostic,
+                'timings': {'detection_ms': round(detection_ms, 2)},
                 'blackBottom':snap.black_bottom,
                 'rect': {'x': snap.rect[0], 'y': snap.rect[1], 'size': snap.rect[2]},
                 'moves': [],
@@ -164,11 +172,15 @@ def observe(jpeg: bytes, mode: str = "training") -> str:
                     result['trusted'] = False
                     _cached_fen, _cached_lines = None, []
                     return json.dumps(result, ensure_ascii=False)
-                if snap.changed or _cached_fen != snap.fen:
-                    _cached_fen, _cached_lines = snap.fen, []
+                analysis_key = (snap.fen, 3, 5, 0.35)
+                if snap.changed or _cached_key != analysis_key:
+                    _cached_fen, _cached_key, _cached_lines = snap.fen, analysis_key, []
+                    analysis_started = time.perf_counter()
                     try:
-                        _cached_lines = _analyze(_tracker.board)
+                        _cached_lines = _analyze(_tracker.board, multipv=3, max_plies=5, time_limit=0.35)
+                        _last_timings = {'engine_ms': round((time.perf_counter() - analysis_started) * 1000, 2)}
                     except Exception as e:
+                        _last_timings = {'engine_ms': round((time.perf_counter() - analysis_started) * 1000, 2)}
                         result['engine_warning'] = f'{type(e).__name__}: {str(e)[:120]}'
                 if _cached_lines:
                     # The engine has computed legal alternatives for verified FEN.
@@ -176,6 +188,8 @@ def observe(jpeg: bytes, mode: str = "training") -> str:
                     if mode == "online" and _last_opponent_move:
                         result['status'] += '_after_' + _last_opponent_move
                 result['moves'] = _cached_lines
+            result['timings'].update(_last_timings)
+            result['timings']['total_ms'] = round((time.perf_counter() - started) * 1000, 2)
             return json.dumps(result, ensure_ascii=False)
         except Exception as e:
             return json.dumps({'ok':False,'error': f'{type(e).__name__}: {str(e)[:180]}'})

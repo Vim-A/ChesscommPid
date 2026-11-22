@@ -52,7 +52,7 @@ public final class ArrowView extends View {
             if (moves[i] != null && moves[i].matches("[a-h][1-8][a-h][1-8][qrbn]?")) {
                 String score = prefs.getString(KEYS[i] + "Score", "");
                 if (useDotMarkers) {
-                    drawMarker(canvas, x, y, width, height, moves[i], LABELS[i], score, COLORS[i], blackBottom);
+                    drawDottedPath(canvas, x, y, width, height, moves[i], LABELS[i], score, COLORS[i], blackBottom, i);
                 } else {
                     drawArrow(canvas, x, y, width, moves[i], LABELS[i], score, COLORS[i], blackBottom);
                 }
@@ -60,26 +60,36 @@ public final class ArrowView extends View {
         }
     }
 
-    private void drawMarker(Canvas c, float x, float y, float width, float height, String move,
-                            String label, String score, int color, boolean blackBottom) {
+    private void drawDottedPath(Canvas c, float x, float y, float width, float height, String move,
+                                String label, String score, int color, boolean blackBottom, int rankIndex) {
         float cellWidth = width / 8f;
         float cellHeight = height / 8f;
-        float cx = x + (file(move.charAt(2), blackBottom) + .5f) * cellWidth;
-        float cy = y + (rank(move.charAt(3), blackBottom) + .5f) * cellHeight;
-        float cell = Math.min(cellWidth, cellHeight);
-        float radius = Math.max(8f, cell * .19f);
+        float x1 = x + (file(move.charAt(0), blackBottom) + .5f) * cellWidth;
+        float y1 = y + (rank(move.charAt(1), blackBottom) + .5f) * cellHeight;
+        float x2 = x + (file(move.charAt(2), blackBottom) + .5f) * cellWidth;
+        float y2 = y + (rank(move.charAt(3), blackBottom) + .5f) * cellHeight;
+        float distance = (float) Math.hypot(x2 - x1, y2 - y1);
+        float spacing = Math.max(6f, Math.min(cellWidth, cellHeight) * .15f);
+        int segments = Math.max(1, (int) Math.ceil(distance / spacing));
+        float radius = Math.max(2f, Math.min(cellWidth, cellHeight) * .045f);
         p.setStyle(Paint.Style.FILL);
-        p.setColor(color);
-        c.drawCircle(cx, cy, radius, p);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(Math.max(2f, cell * .035f));
-        p.setColor(0xCC101820);
-        c.drawCircle(cx, cy, radius, p);
+        p.setColor((color & 0x00FFFFFF) | 0xCC000000);
+        for (int i = 0; i <= segments; i++) {
+            float t = (float) i / segments;
+            float dotX = x1 + t * (x2 - x1);
+            float dotY = y1 + t * (y2 - y1);
+            c.drawCircle(dotX, dotY, i == segments ? radius * 1.3f : radius, p);
+        }
+        drawLabel(c, x2, y2, Math.min(cellWidth, cellHeight), label, score, color, rankIndex);
+    }
+
+    private void drawLabel(Canvas c, float cx, float cy, float cell, String label,
+                           String score, int color, int rankIndex) {
         p.setTextAlign(Paint.Align.CENTER);
         p.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD));
-        p.setTextSize(Math.max(10, cell * .16f));
+        p.setTextSize(Math.max(10, cell * .14f));
         String text = score.isEmpty() ? label : label + " (" + score + ")";
-        float labelY = cy - radius - Math.max(5, cell * .08f);
+        float labelY = cy - Math.max(8f, cell * .12f) - rankIndex * Math.max(12f, cell * .16f);
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(3);
         p.setColor(0xEE101820);
