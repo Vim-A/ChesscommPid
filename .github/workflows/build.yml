@@ -53,6 +53,12 @@ jobs:
 
           echo "Android SDK and NDK found."
 
+      - name: Install Python test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check Pillow==11.1.0
+
       - name: Run Python regression tests
         shell: bash
         run: |
