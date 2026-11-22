@@ -31,7 +31,6 @@ public final class ArrowView extends View {
         float height = prefs.getInt("boardHeight", (int) width);
         if (width < 80 || height < 80) return;
         boolean blackBottom = prefs.getBoolean("blackBottom", false);
-        if ("online".equals(prefs.getString("mode", "training"))) return;
         boolean debug = prefs.getBoolean("debugCoordinates", false);
         if (prefs.getBoolean("border", false) || debug) {
             p.setStyle(Paint.Style.STROKE);
