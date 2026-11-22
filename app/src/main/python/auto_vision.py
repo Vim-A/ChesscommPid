@@ -114,16 +114,25 @@ def features(img, rect):
             for dx,dy in ((.12,.13),(.17,.13),(.12,.18),(.17,.18)):
                 bg.append(p[int(x+(c+dx)*cell),int(y+(r+dy)*cell)])
             base=median_rgb(bg); base_y=luminance(base)
-            occupied=0; signal=0.; total=0
+            occupied=0; signal=0.; total=0; variation=0.
             for dy in (v/20 for v in range(5,16)):
                 for dx in (v/20 for v in range(5,16)):
                     px=p[int(x+(c+dx)*cell),int(y+(r+dy)*cell)]
                     contrast=luminance(px)-base_y
-                    if rgbdist(px,base)>47:
-                        occupied+=1
-                        signal+=contrast
-                    total+=1
-            feat.append((occupied/total,signal/total))
+                    distance = rgbdist(px, base)
+                    if distance > 47:
+                        occupied += 1
+                        signal += contrast
+                    variation += distance
+                    total += 1
+
+            coverage = occupied / total
+            mean_variation = variation / total
+            if mean_variation < 18 and abs(signal / total) < 35:
+                coverage *= 0.35
+            feat.append((coverage, signal / total))
+
+
     return feat
 
 

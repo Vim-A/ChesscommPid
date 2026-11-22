@@ -153,3 +153,15 @@ for black_bottom in (False, True):
         expected_col = 7 - col if black_bottom else col
         assert screen_index == expected_row * 8 + expected_col
     print('PASS all square orientation mappings')
+
+highlight_tracker = v.BoardTracker()
+highlight_tracker.board = Board()
+highlight_tracker.black_bottom = False
+highlight_tracker.prototypes = {0: (0.05, 0.0), 1: (0.4, 10.0), -1: (0.4, -10.0)}
+highlight_features = [
+    (0.4, 10.0) if value else (0.05, 0.0)
+    for value in v.color_map(highlight_tracker.board, False)
+]
+highlight_features[highlight_tracker._screen_index(chess.square(4, 3))] = (0.12, 1.0)
+assert highlight_tracker.verify_observed_position(highlight_features)['verified']
+print('PASS empty-square highlight does not create occupancy conflict')

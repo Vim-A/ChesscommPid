@@ -110,8 +110,10 @@ def observe(jpeg: bytes, mode: str = "training") -> str:
         try:
             raw = jpeg if isinstance(jpeg, bytes) else bytes((int(b) & 255) for b in jpeg)
             snap = _tracker.observe(read_image(raw))
+            diagnostic = _tracker.verify_observed_position()
             result = {
                 'ok': True, 'analysisId': snap.fen, 'status': snap.status, 'fen':snap.fen,
+                'diagnostic': diagnostic,
                 'blackBottom':snap.black_bottom,
                 'rect': {'x': snap.rect[0], 'y': snap.rect[1], 'size': snap.rect[2]},
                 'moves': [],
