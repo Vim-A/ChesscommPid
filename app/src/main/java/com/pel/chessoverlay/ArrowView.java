@@ -28,15 +28,18 @@ public final class ArrowView extends View {
         float x = prefs.getInt("x", 0);
         float y = prefs.getInt("y", 250);
         float width = prefs.getInt("size", 400);
-        if (width < 80) return;
+        float height = prefs.getInt("boardHeight", (int) width);
+        if (width < 80 || height < 80) return;
         boolean blackBottom = prefs.getBoolean("blackBottom", false);
         if ("online".equals(prefs.getString("mode", "training"))) return;
-        if (prefs.getBoolean("border", false)) {
+        boolean debug = prefs.getBoolean("debugCoordinates", false);
+        if (prefs.getBoolean("border", false) || debug) {
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(3);
             p.setColor(0xFF00BBD4);
-            canvas.drawRect(x, y, x + width, y + width, p);
+            canvas.drawRect(x, y, x + width, y + height, p);
         }
+        if (debug) drawGrid(canvas, x, y, width, height);
         String activeFen = prefs.getString("fen", "");
         String analysisId = prefs.getString("analysisId", "");
         if (activeFen.isEmpty() || !activeFen.equals(analysisId)) return;
@@ -50,7 +53,7 @@ public final class ArrowView extends View {
             if (moves[i] != null && moves[i].matches("[a-h][1-8][a-h][1-8][qrbn]?")) {
                 String score = prefs.getString(KEYS[i] + "Score", "");
                 if (useDotMarkers) {
-                    drawMarker(canvas, x, y, width, moves[i], LABELS[i], score, COLORS[i], blackBottom);
+                    drawMarker(canvas, x, y, width, height, moves[i], LABELS[i], score, COLORS[i], blackBottom);
                 } else {
                     drawArrow(canvas, x, y, width, moves[i], LABELS[i], score, COLORS[i], blackBottom);
                 }
@@ -58,11 +61,13 @@ public final class ArrowView extends View {
         }
     }
 
-    private void drawMarker(Canvas c, float x, float y, float size, String move,
+    private void drawMarker(Canvas c, float x, float y, float width, float height, String move,
                             String label, String score, int color, boolean blackBottom) {
-        float cell = size / 8f;
-        float cx = x + (file(move.charAt(2), blackBottom) + .5f) * cell;
-        float cy = y + (rank(move.charAt(3), blackBottom) + .5f) * cell;
+        float cellWidth = width / 8f;
+        float cellHeight = height / 8f;
+        float cx = x + (file(move.charAt(2), blackBottom) + .5f) * cellWidth;
+        float cy = y + (rank(move.charAt(3), blackBottom) + .5f) * cellHeight;
+        float cell = Math.min(cellWidth, cellHeight);
         float radius = Math.max(8f, cell * .19f);
         p.setStyle(Paint.Style.FILL);
         p.setColor(color);
@@ -83,6 +88,19 @@ public final class ArrowView extends View {
         p.setStyle(Paint.Style.FILL);
         p.setColor(color);
         c.drawText(text, cx, labelY, p);
+    }
+
+    private void drawGrid(Canvas c, float x, float y, float width, float height) {
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(1f);
+        p.setColor(0x6688FFFF);
+        float cellWidth = width / 8f;
+        float cellHeight = height / 8f;
+        for (int row = 0; row < 8; row++) {
+            for (int col = 0; col < 8; col++) {
+                c.drawCircle(x + (col + .5f) * cellWidth, y + (row + .5f) * cellHeight, 2f, p);
+            }
+        }
     }
 
     private void drawArrow(Canvas c, float x, float y, float size, String m,

@@ -13,6 +13,8 @@ import android.provider.Settings;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.ArrayAdapter;
 import android.widget.TextView;
 
 /** Starts explicit, user-approved screen capture for LOCAL chess training. */
@@ -30,8 +32,19 @@ public final class MainActivity extends Activity {
         setContentView(scroller);
         label(root, "CHESS AUTO SCAN", 24);
         SharedPreferences prefs=getSharedPreferences("training",MODE_PRIVATE);
-        String mode=prefs.getString("mode","training");
-        status = label(root, "Mode aktif: "+("online".equals(mode)?"REVIEW":"PLAY BOTS"), 15);
+        String mode=prefs.getString("gameMode", legacyGameMode(prefs.getString("mode", "training")));
+        Spinner selector=new Spinner(this);
+        String[] modes={"PLAY_BOTS","ONLINE","ANALYSIS","POST_GAME_REVIEW"};
+        selector.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, modes));
+        for(int i=0;i<modes.length;i++) if(modes[i].equals(mode)) selector.setSelection(i);
+        root.addView(selector, new LinearLayout.LayoutParams(-1, -2));
+        status = label(root, "Mode aktif: "+mode, 15);
+        selector.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            public void onNothingSelected(android.widget.AdapterView<?> parent) {}
+            public void onItemSelected(android.widget.AdapterView<?> parent, android.view.View view, int position, long id) {
+                setMode(modes[position]);
+            }
+        });
         button(root, "Izinkan tampil di atas aplikasi", this::requestOverlay);
         button(root, "Mulai deteksi otomatis", this::startCaptureRequest);
         button(root, "Buka Chess.com", this::openChess);
@@ -45,6 +58,9 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private String legacyGameMode(String mode) {
+        return "online".equals(mode) ? "ONLINE" : "PLAY_BOTS";
+    }
     private int dp(int n) {return (int)(getResources().getDisplayMetrics().density*n+.5f);}
     private TextView label(LinearLayout root,String msg,int size) {
         TextView t=new TextView(this);t.setText(msg);t.setTextSize(size);
@@ -61,12 +77,14 @@ public final class MainActivity extends Activity {
     private void setMode(String mode) {
         stopService(new Intent(this, CaptureService.class));
         stopService(new Intent(this, OverlayService.class));
+        String legacyMode="ONLINE".equals(mode)?"online":"training";
         getSharedPreferences("training",MODE_PRIVATE).edit()
-                .putString("mode",mode)
+                .putString("gameMode",mode)
+                .putString("mode",legacyMode)
                 .remove("best").remove("mid").remove("worst")
-                .remove("fen").remove("scanStatus").apply();
-        status.setText("Mode: "+("online".equals(mode)?"ONLINE DEMO":"PLAY BOTS")+
-                ". Tekan Mulai Deteksi. Mulai dari posisi awal papan.");
+                .remove("fen").remove("analysisId").remove("pvText")
+                .remove("scanStatus").apply();
+        status.setText("Mode aktif: "+mode+". Tekan Mulai Deteksi.");
     }
 
     private void enableTextMode() {
