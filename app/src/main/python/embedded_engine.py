@@ -7,6 +7,7 @@ import json
 import os
 import threading
 import time
+import uuid
 from typing import Optional
 
 import chess
@@ -22,6 +23,7 @@ _cached_key = None
 _cached_lines = []
 _last_opponent_move = None
 _last_timings = {}
+_session_id = uuid.uuid4().hex
 
 
 def initialize(path: str):
@@ -122,6 +124,15 @@ def observe(jpeg: bytes, mode: str = "training") -> str:
                 'ok': True, 'analysisId': snap.fen, 'status': snap.status, 'fen':snap.fen,
                 'diagnostic': diagnostic,
                 'timings': {'detection_ms': round(detection_ms, 2)},
+                'sessionId': _session_id,
+                'diagnostics': {
+                    'lastVerifiedFEN': _tracker.last_verified_fen,
+                    'lastConfirmedMove': _tracker.last_confirmed_move,
+                    'moveHistoryLength': len(getattr(_tracker.board, 'move_stack', [])) if _tracker.board else 0,
+                    'missingMoveCount': _tracker.missing_move_count,
+                    'recoveryAttemptCount': _tracker.recovery_attempt_count,
+                    'syncFailureReason': _tracker.sync_failure_reason,
+                },
                 'blackBottom':snap.black_bottom,
                 'rect': {'x': snap.rect[0], 'y': snap.rect[1], 'size': snap.rect[2]},
                 'moves': [],

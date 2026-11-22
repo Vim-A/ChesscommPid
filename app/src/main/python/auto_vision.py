@@ -188,6 +188,11 @@ class BoardTracker:
         self.opening_confirmations=0
         self.generation=0
         self.latest_features=None
+        self.last_verified_fen=''
+        self.last_confirmed_move=''
+        self.missing_move_count=0
+        self.recovery_attempt_count=0
+        self.sync_failure_reason=''
 
     def _init_board(self, feat, rect):
         # White pieces are typically lighter than black pieces, across the
@@ -489,6 +494,9 @@ class BoardTracker:
                     return Snapshot(self.board.fen(),rect,self.black_bottom,
                                     'candidate_occupancy_mismatch',False,False)
                 self.board.push(winner[1])
+                self.last_verified_fen=self.board.fen()
+                self.last_confirmed_move=uci
+                self.sync_failure_reason=''
                 self.reference_signature=new_signature
                 self.pending=None;self.confirmations=0;self.out_of_sync=0
                 return Snapshot(self.board.fen(),rect,self.black_bottom,'move_'+uci,True,True)
@@ -512,6 +520,10 @@ class BoardTracker:
                     return Snapshot(self.board.fen(),rect,self.black_bottom,
                                     'candidate_occupancy_mismatch',False,False)
                 self.board.push(first);self.board.push(second)
+                self.last_verified_fen=self.board.fen()
+                self.last_confirmed_move=second.uci()
+                self.missing_move_count += 1
+                self.sync_failure_reason=''
                 self.reference_signature=new_signature
                 self.pending=None;self.confirmations=0;self.out_of_sync=0
                 return Snapshot(self.board.fen(),rect,self.black_bottom,
@@ -520,6 +532,9 @@ class BoardTracker:
 
         self.pending=None;self.confirmations=0
         self.out_of_sync+=1
+        self.recovery_attempt_count += 1
+        self.sync_failure_reason = 'incomplete_or_ambiguous_move_history'
+        self.missing_move_count += 1
         if self.out_of_sync>=3:
             # This usually means more than one ply was skipped while the app
             # was inactive. Never display engine arrows for stale FEN.
