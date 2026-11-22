@@ -222,6 +222,12 @@ public final class CaptureService extends Service {
         if(projection!=null){projection.stop();projection=null;}
         if(captureThread!=null){captureThread.quitSafely();captureThread=null;}
         io.shutdownNow();
+        if (Python.isStarted()) {
+            try {
+                Python.getInstance().getModule("embedded_engine").callAttr("close");
+            } catch (Exception ignored) {
+            }
+        }
         super.onDestroy();
     }
     @Override public IBinder onBind(Intent intent){return null;}

@@ -5,6 +5,19 @@ from pathlib import Path
 import sys,types
 from PIL import Image, ImageDraw, ImageFont
 
+
+def load_test_font(size):
+    candidates = [
+        Path(__file__).resolve().parent / 'DejaVuSans.ttf',
+        Path('C:/Windows/Fonts/seguisym.ttf'),
+        Path('C:/Windows/Fonts/arial.ttf'),
+        Path('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'),
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return ImageFont.truetype(str(candidate), size)
+    return ImageFont.load_default()
+
 chess=types.ModuleType('chess')
 chess.WHITE=True
 chess.square=lambda col,rank: rank*8+col
@@ -41,9 +54,12 @@ class Board:
     def fen(self):return ','.join(self.history) or 'start'
 chess.Board=Board
 sys.modules['chess']=chess
-spec=importlib.util.spec_from_file_location('auto_vision',str(Path(__file__).resolve().parents[1]/'auto_vision.py'))
+spec=importlib.util.spec_from_file_location(
+    'auto_vision',
+    str(Path(__file__).resolve().parents[1] / 'app' / 'src' / 'main' / 'python' / 'auto_vision.py'),
+)
 v=importlib.util.module_from_spec(spec);sys.modules['auto_vision']=v;spec.loader.exec_module(v)
-font=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',44)
+font=load_test_font(44)
 
 def render(board,black_bottom=False):
     im=Image.new('RGB',(480,1050),(25,31,37));d=ImageDraw.Draw(im)

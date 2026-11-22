@@ -53,6 +53,13 @@ jobs:
 
           echo "Android SDK and NDK found."
 
+      - name: Run Python regression tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m py_compile app/src/main/python/auto_vision.py app/src/main/python/embedded_engine.py
+          python tests/test_synthetic.py
+
       # 5. Download and compile Stockfish
       - name: Compile Stockfish ARM64
         shell: bash
