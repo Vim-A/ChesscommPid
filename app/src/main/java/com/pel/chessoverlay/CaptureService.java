@@ -191,8 +191,9 @@ public final class CaptureService extends Service {
                 activeMode="online".equals(legacy)?"ONLINE":"PLAY_BOTS";
             }
             String backendMode="ONLINE".equals(activeMode)?"online":"training";
+            String playerColor=sp.getString("playerColor", "");
             String result=Python.getInstance().getModule("embedded_engine")
-                    .callAttr("observe", jpeg, backendMode).toString();
+                    .callAttr("observe", jpeg, backendMode, playerColor).toString();
             JSONObject obj=new JSONObject(result);
             if(!obj.optBoolean("ok",false)) {
                 String error=obj.optString("error","unknown_error");
@@ -207,7 +208,9 @@ public final class CaptureService extends Service {
                         .putLong("capturedFrameCount", capturedFrameCount)
                         .putLong("processedFrameCount", processedFrameCount)
                         .putLong("skippedFrameCount", skippedFrameCount)
-                        .putLong("lastFrameTimestamp", lastFrameTimestamp).apply();
+                        .putLong("lastFrameTimestamp", lastFrameTimestamp)
+                        .putString("playerColor", obj.optString("playerColor", sp.getString("playerColor", "")))
+                        .apply();
             }
             String status=obj.optString("status","");
             String warning=obj.optString("engine_warning","");

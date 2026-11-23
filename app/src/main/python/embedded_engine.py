@@ -108,7 +108,7 @@ def _analyze(board, multipv=3, max_plies=5, time_limit=0.35):
     return choices
 
 
-def observe(jpeg: bytes, mode: str = "training") -> str:
+def observe(jpeg: bytes, mode: str = "training", player_color: str = "") -> str:
     """Returns JSON text to Java. Serialized to avoid racing with engine I/O."""
     global _cached_fen, _cached_key, _cached_lines, _last_opponent_move, _last_timings
     with _lock:
@@ -120,8 +120,12 @@ def observe(jpeg: bytes, mode: str = "training") -> str:
             snap = _tracker.observe(image)
             detection_ms = (time.perf_counter() - image_started) * 1000
             diagnostic = _tracker.verify_observed_position()
+            if player_color not in ('white', 'black'):
+                player_color = 'black' if snap.black_bottom else 'white'
             result = {
                 'ok': True, 'analysisId': snap.fen, 'status': snap.status, 'fen':snap.fen,
+                'playerColor': player_color,
+                'sideToMove': 'white' if _tracker.board and _tracker.board.turn == chess.WHITE else 'black',
                 'diagnostic': diagnostic,
                 'timings': {'detection_ms': round(detection_ms, 2)},
                 'sessionId': _session_id,
@@ -134,6 +138,7 @@ def observe(jpeg: bytes, mode: str = "training") -> str:
                     'syncFailureReason': _tracker.sync_failure_reason,
                 },
                 'blackBottom':snap.black_bottom,
+                'boardOrientation': 'BLACK_BOTTOM' if snap.black_bottom else 'WHITE_BOTTOM',
                 'rect': {'x': snap.rect[0], 'y': snap.rect[1], 'size': snap.rect[2]},
                 'moves': [],
                 'trusted': snap.trusted,
@@ -156,7 +161,7 @@ def observe(jpeg: bytes, mode: str = "training") -> str:
                 _last_opponent_move = None
             # Never show advice for a stale or unconfirmed board state.
             # The side facing the player is the bottom side of the screen.
-            my_color = chess.BLACK if snap.black_bottom else chess.WHITE
+            my_color = chess.BLACK if player_color == 'black' else chess.WHITE
             my_turn = bool(_tracker.board is not None and _tracker.board.turn == my_color)
             if (snap.trusted and my_turn and _tracker.board is not None and
                     (snap.status.startswith("move_") or snap.status.startswith("moves_"))):
