@@ -26,6 +26,15 @@ _last_timings = {}
 _session_id = uuid.uuid4().hex
 
 
+def _resolved_player_color(player_color, snap):
+    normalized = str(player_color or '').strip().lower()
+    if normalized in ('white', 'black'):
+        return normalized
+    if snap.trusted and _tracker.board is not None:
+        return 'black' if snap.black_bottom else 'white'
+    return ''
+
+
 def initialize(path: str):
     """Called once from Android's background executor."""
     global _engine_path
@@ -120,12 +129,14 @@ def observe(jpeg: bytes, mode: str = "training", player_color: str = "") -> str:
             snap = _tracker.observe(image)
             detection_ms = (time.perf_counter() - image_started) * 1000
             diagnostic = _tracker.verify_observed_position()
-            if player_color not in ('white', 'black'):
-                player_color = 'black' if snap.black_bottom else 'white'
+            player_color = _resolved_player_color(player_color, snap)
+            side_to_move = ''
+            if _tracker.board is not None:
+                side_to_move = 'white' if _tracker.board.turn == chess.WHITE else 'black'
             result = {
                 'ok': True, 'analysisId': snap.fen, 'status': snap.status, 'fen':snap.fen,
                 'playerColor': player_color,
-                'sideToMove': 'white' if _tracker.board and _tracker.board.turn == chess.WHITE else 'black',
+                'sideToMove': side_to_move,
                 'diagnostic': diagnostic,
                 'timings': {'detection_ms': round(detection_ms, 2)},
                 'sessionId': _session_id,
@@ -159,10 +170,10 @@ def observe(jpeg: bytes, mode: str = "training", player_color: str = "") -> str:
                 _cached_fen = None
                 _cached_lines = []
                 _last_opponent_move = None
-            # Never show advice for a stale or unconfirmed board state.
-            # The side facing the player is the bottom side of the screen.
+            # Infer the bottom player's color only after board orientation is trusted.
             my_color = chess.BLACK if player_color == 'black' else chess.WHITE
-            my_turn = bool(_tracker.board is not None and _tracker.board.turn == my_color)
+            my_turn = bool(player_color and _tracker.board is not None and
+                           _tracker.board.turn == my_color)
             if (snap.trusted and my_turn and _tracker.board is not None and
                     (snap.status.startswith("move_") or snap.status.startswith("moves_"))):
                 # The last confirmed move was made by the opposing color.

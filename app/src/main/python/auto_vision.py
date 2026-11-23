@@ -237,6 +237,14 @@ class BoardTracker:
         return [0 if f[0] <= empty_limit else 1 if f[0] >= occupied_limit else None
                 for f in feat]
 
+    def _has_move_history(self):
+        if self.board is None:
+            return False
+        moves = getattr(self.board, 'move_stack', None)
+        if moves is None:
+            moves = getattr(self.board, 'history', ())
+        return bool(moves)
+
     def _screen_index(self, square):
         r, c = divmod(square, 8)
         return (r if self.black_bottom else 7-r) * 8 + (7-c if self.black_bottom else c)
@@ -443,9 +451,12 @@ class BoardTracker:
         baseline=self._cost(feat,color_map(self.board,self.black_bottom))
 
         opening_detected = initial_setup(feat)
-        if opening_detected and self.board.fullmove_number > 1:
-            initial_cost=self._cost(feat,color_map(chess.Board(),self.black_bottom))
-            if initial_cost <= baseline + 8:
+        if opening_detected and self._has_move_history():
+            initial_board=chess.Board()
+            initial_cost=self._cost(feat,color_map(initial_board,self.black_bottom))
+            initial_matches=not self._screen_conflicts(feat,initial_board)
+            current_conflicts=bool(self._screen_conflicts(feat,self.board))
+            if initial_matches and current_conflicts and initial_cost + 2 < baseline:
                 self.opening_confirmations += 1
             else:
                 self.opening_confirmations = 0

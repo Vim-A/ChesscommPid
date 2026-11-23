@@ -44,7 +44,8 @@ class Board:
     def is_en_passant(self,m):return False
     @property
     def legal_moves(self):
-        return [Move('e2e4')] if not self.history else ([Move('e7e5')] if len(self.history)==1 else [Move('g1f3')])
+        line=('e2e4','e7e5','g1f3','g8f6','b1c3','b8c6')
+        return [Move(line[len(self.history)])] if len(self.history)<len(line) else []
     def push(self,move):
         t=move.uci();a=('abcdefgh'.index(t[0]),int(t[1])-1);b=('abcdefgh'.index(t[2]),int(t[3])-1)
         self.pieces[b[1]*8+b[0]]=self.pieces.pop(a[1]*8+a[0]);self.history.append(t)
@@ -104,6 +105,22 @@ for flip in (False,True):
     assert tracker.out_of_sync == 0 and tracker.pending is None
     print('PASS',flip,'rect',found,'transitions',second.status,second_black.status,restarted.status)
 
+# fullmove_number remains 1 after White's first move. A new opening must still
+# be recognized instead of treating the returning pawn as an impossible move.
+for flip in (False,True):
+    board=Board(); tracker=v.BoardTracker()
+    tracker.observe(render(board,flip))
+    board.push_uci('e2e4')
+    moved=render(board,flip)
+    tracker.observe(moved); tracker.observe(moved)
+    assert tracker.board.history==['e2e4']
+    opening=render(Board(),flip)
+    tracker.observe(opening)
+    restarted=tracker.observe(opening)
+    assert restarted.status=='new_game' and restarted.fen=='start',(flip,restarted)
+    assert tracker.board.history==[] and tracker.out_of_sync==0
+    print('PASS opening reset after one ply',flip)
+
 # Missed two moves: the scan saw the initial setup, then both sides moved.
 for flip in (False,True):
     board=Board(); tracker=v.BoardTracker()
@@ -115,6 +132,19 @@ for flip in (False,True):
     assert recovered.fen=='e2e4,e7e5',(flip,pending,recovered)
     assert recovered.trusted, recovered
     print('PASS missed exchange',flip,recovered.status)
+
+for flip in (False,True):
+    board=Board(); tracker=v.BoardTracker()
+    tracker.observe(render(board,flip))
+    line=('e2e4','e7e5','g1f3','g8f6','b1c3','b8c6')
+    for ply,uci in enumerate(line,1):
+        board.push_uci(uci)
+        position=render(board,flip)
+        tracker.observe(position)
+        confirmed=tracker.observe(position)
+        assert confirmed.fen==','.join(line[:ply]),(flip,ply,confirmed)
+        assert confirmed.trusted,(flip,ply,confirmed)
+    print('PASS continuous middlegame tracking',flip)
 
 # Guard test: do not draw a queen arrow through a visually occupied square.
 chess.ROOK, chess.BISHOP, chess.QUEEN = 4, 3, 5

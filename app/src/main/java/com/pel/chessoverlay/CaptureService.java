@@ -57,6 +57,7 @@ public final class CaptureService extends Service {
     private long skippedFrameCount;
     private long lastFrameTimestamp;
     private byte[] lastFrame;
+    private volatile boolean needsStableFrame;
 
     @Override public void onCreate() {
         super.onCreate();
@@ -139,11 +140,13 @@ public final class CaptureService extends Service {
                                          byte[] jpg=bytes.toByteArray();
                                          capturedFrameCount++;
                                          lastFrameTimestamp=android.os.SystemClock.elapsedRealtime();
-                                         if (lastFrame != null && Arrays.equals(lastFrame, jpg)) {
+                                         if (lastFrame != null && Arrays.equals(lastFrame, jpg)
+                                                 && !needsStableFrame) {
                                              skippedFrameCount++;
                                              busy.set(false);
                                              return;
                                          }
+                                         needsStableFrame=false;
                                          lastFrame=jpg;
                                          processedFrameCount++;
                                          // Remove old recommendations immediately, before processing
@@ -161,7 +164,7 @@ public final class CaptureService extends Service {
                     finally {OverlayService.setScanHidden(false);}
                 },200);
             }
-            ui.postDelayed(this,900);
+            ui.postDelayed(this,400);
         }
     };
     private Bitmap toBitmap(Image image) {
@@ -197,6 +200,7 @@ public final class CaptureService extends Service {
             JSONObject obj=new JSONObject(result);
             if(!obj.optBoolean("ok",false)) {
                 String error=obj.optString("error","unknown_error");
+                needsStableFrame=true;
                 sp.edit().putString("scanStatus", "error: "+error)
                         .remove("best").remove("mid").remove("worst").apply();
                 ui.post(OverlayService::refresh);
@@ -213,6 +217,11 @@ public final class CaptureService extends Service {
                         .apply();
             }
             String status=obj.optString("status","");
+            needsStableFrame=status.startsWith("confirming_")
+                    || "syncing_position".equals(status)
+                    || "visual_position_mismatch".equals(status)
+                    || "out_of_sync_restart_at_opening".equals(status)
+                    || "board_repositioned".equals(status);
             String warning=obj.optString("engine_warning","");
             if(!warning.isEmpty())status += " | engine: " + warning;
             SharedPreferences.Editor edit=sp.edit().putString("scanStatus",status)
@@ -256,6 +265,7 @@ public final class CaptureService extends Service {
             ui.post(OverlayService::refresh);
         } catch(Exception ex) {
             String name=ex.getClass().getSimpleName();
+            needsStableFrame=true;
             sp.edit().putString("scanStatus","error: "+name+" "+ex.getMessage())
                     .remove("best").remove("mid").remove("worst").apply();
             ui.post(OverlayService::refresh);
