@@ -180,7 +180,10 @@ public final class CaptureService extends Service {
             }
             if (!pythonInitialized) {
                 String enginePath=getApplicationInfo().nativeLibraryDir+"/libstockfish.so";
-                Python.getInstance().getModule("embedded_engine").callAttr("initialize", enginePath);
+                String visualModelPath=new java.io.File(getFilesDir(),"piece-templates.json")
+                        .getAbsolutePath();
+                Python.getInstance().getModule("embedded_engine")
+                        .callAttr("initialize",enginePath,visualModelPath);
                 Python.getInstance().getModule("embedded_engine").callAttr("reset");
                 pythonInitialized=true;
             }

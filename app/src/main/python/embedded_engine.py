@@ -24,6 +24,8 @@ _cached_lines = []
 _last_opponent_move = None
 _last_timings = {}
 _session_id = uuid.uuid4().hex
+_visual_model_path = ''
+_saved_visual_model = ''
 
 
 def _resolved_player_color(player_color, snap):
@@ -33,13 +35,53 @@ def _resolved_player_color(player_color, snap):
     return normalized if normalized in ('white', 'black') else ''
 
 
-def initialize(path: str):
+def _load_visual_model():
+    global _saved_visual_model
+    if not _visual_model_path or not os.path.isfile(_visual_model_path):
+        return False
+    try:
+        with open(_visual_model_path,'r',encoding='utf-8') as handle:
+            raw=handle.read()
+        model=json.loads(raw)
+        if _tracker.import_visual_model(model):
+            _saved_visual_model=json.dumps(model,sort_keys=True,separators=(',',':'))
+            return True
+    except (OSError,ValueError,TypeError):
+        pass
+    return False
+
+
+def _persist_visual_model():
+    global _saved_visual_model
+    if not _visual_model_path:
+        return
+    model=_tracker.export_visual_model()
+    if model is None:return
+    raw=json.dumps(model,sort_keys=True,separators=(',',':'))
+    if raw==_saved_visual_model:
+        return
+    temporary=_visual_model_path+'.tmp'
+    try:
+        with open(temporary,'w',encoding='utf-8') as handle:
+            handle.write(raw)
+        os.replace(temporary,_visual_model_path)
+        _saved_visual_model=raw
+    except OSError:
+        try:
+            if os.path.exists(temporary):os.remove(temporary)
+        except OSError:
+            pass
+
+
+def initialize(path: str, visual_model_path: str = ''):
     """Called once from Android's background executor."""
-    global _engine_path
+    global _engine_path,_visual_model_path
     with _lock:
         if not os.path.isfile(path):
             raise FileNotFoundError('Stockfish belum dibundel: ' + path)
         _engine_path = path
+        _visual_model_path = visual_model_path or ''
+        _load_visual_model()
     return 'Engine ada: ' + path
 
 
@@ -125,6 +167,7 @@ def observe(jpeg: bytes, mode: str = "training", player_color: str = "") -> str:
             image_started = time.perf_counter()
             image = read_image(raw)
             snap = _tracker.observe(image)
+            _persist_visual_model()
             detection_ms = (time.perf_counter() - image_started) * 1000
             diagnostic = _tracker.verify_observed_position()
             player_color = _resolved_player_color(player_color, snap)
@@ -146,6 +189,10 @@ def observe(jpeg: bytes, mode: str = "training", player_color: str = "") -> str:
                     'recoveryAttemptCount': _tracker.recovery_attempt_count,
                     'syncFailureReason': _tracker.sync_failure_reason,
                     'visualNoiseSquares': sorted(_tracker.noisy_squares),
+                    'fullBoardKnownSquares': _tracker.full_board_known_squares,
+                    'fullBoardMismatchSquares': _tracker.full_board_mismatch_squares,
+                    'visualModelLoaded': _tracker.visual_model_loaded,
+                    'midgameBootstrapCandidates': len(_tracker.bootstrap_candidates),
                 },
                 'blackBottom':snap.black_bottom,
                 'boardOrientation': 'BLACK_BOTTOM' if snap.black_bottom else 'WHITE_BOTTOM',
@@ -224,7 +271,12 @@ def observe(jpeg: bytes, mode: str = "training", player_color: str = "") -> str:
 def reset() -> str:
     global _tracker,_cached_fen,_cached_lines,_last_opponent_move
     with _lock:
+        visual_model=_tracker.export_visual_model()
         _tracker = BoardTracker()
+        if visual_model is not None:
+            _tracker.import_visual_model(visual_model)
+        else:
+            _load_visual_model()
         _cached_fen = None
         _cached_lines = []
         _last_opponent_move = None

@@ -1,8 +1,8 @@
-"""Local screenshot-to-board tracker for a full-screen Chess.com bot/analysis board.
+"""Local screenshot-to-board reader for a full-screen Chess.com board.
 
 Requires a screenshot of the *starting position* to learn the active piece theme.
-It subsequently follows positions by comparing visible occupancy/color against legal
-moves. No screenshot is written to disk. This is heuristic, not a trained vision model.
+It learns all piece sprites, reads complete 64-square snapshots, and validates recovery
+against legal moves. No screenshot is written to disk. This is not a trained vision model.
 """
 from __future__ import annotations
 
@@ -194,8 +194,50 @@ class BoardTracker:
         self.recovery_attempt_count=0
         self.sync_failure_reason=''
         self.noisy_squares=set()
+        self.piece_templates={}
+        self.piece_template_limits={}
+        self.latest_piece_map=None
+        self.full_board_known_squares=0
+        self.full_board_mismatch_squares=[]
+        self.bootstrap_candidates=[]
+        self.visual_model_loaded=False
 
-    def _init_board(self, feat, rect):
+    def export_visual_model(self):
+        if len(self.piece_templates)!=12 or self.prototypes is None:
+            return None
+        return {
+            'version':1,
+            'prototypes':{str(key):list(value)
+                          for key,value in self.prototypes.items()},
+            'pieceTemplates':{key:list(value)
+                              for key,value in self.piece_templates.items()},
+            'pieceTemplateLimits':self.piece_template_limits,
+        }
+
+    def import_visual_model(self, model):
+        try:
+            prototypes={int(key):tuple(float(value) for value in values)
+                        for key,values in model['prototypes'].items()}
+            templates={key:tuple(float(value) for value in values)
+                       for key,values in model['pieceTemplates'].items()}
+            limits={key:float(value)
+                    for key,value in model['pieceTemplateLimits'].items()}
+        except (KeyError,TypeError,ValueError):
+            return False
+        if (model.get('version')!=1 or set(prototypes)!={-1,0,1}
+                or set(templates)!=set('PNBRQKpnbrqk')
+                or set(limits)!=set(templates)):
+            return False
+        lengths={len(value) for value in templates.values()}
+        if len(lengths)!=1 or not lengths or next(iter(lengths))==0:
+            return False
+        self.prototypes=prototypes
+        self.piece_templates=templates
+        self.piece_template_limits=limits
+        self.visual_model_loaded=True
+        return True
+
+    def _init_board(self, feat, rect, signature=None):
         board = chess.Board()
         top = med([f[1] for f in feat[:16]])
         bottom = med([f[1] for f in feat[48:]])
@@ -222,6 +264,11 @@ class BoardTracker:
         self.opening_confirmations=0
         self.reference_signature=None
         self.noisy_squares=set()
+        if signature is not None:
+            self._learn_piece_templates(signature)
+            self.latest_piece_map=self._classify_full_board(feat,signature)
+            _score,self.full_board_mismatch_squares=self._full_board_score(self.board)
+            self.visual_model_loaded=len(self.piece_templates)==12
         self.generation+=1
         return True
 
@@ -294,6 +341,12 @@ class BoardTracker:
         return [item['screen_index'] for item in audit['conflicts']]
 
     def _candidate_visual_ok(self, feat, candidate, affected):
+        if self.latest_piece_map is not None and self.full_board_known_squares>=48:
+            full_score,_mismatches=self._full_board_score(candidate)
+            if full_score==0:
+                self.noisy_squares.clear()
+                return True
+            return False
         before=set(self._screen_conflicts(feat,self.board,False))
         after=set(self._screen_conflicts(feat,candidate,False))
         if not after:
@@ -350,6 +403,214 @@ class BoardTracker:
         return sum(min(5,((f[0]-self.prototypes[c][0])/ink_scale)**2)*1.5+
                    min(4,((f[1]-self.prototypes[c][1])/light_scale)**2)*.55
                    for f,c in zip(feat,classes))
+
+    @staticmethod
+    def _template_distance(a,b):
+        return sum(abs(x-y) for x,y in zip(a,b))/(len(a) or 1)
+
+    def _learn_piece_templates(self, signature):
+        groups={}
+        for index,visual in enumerate(signature):
+            piece=self.board.piece_at(sq_for_index(index,self.black_bottom))
+            if piece is not None and hasattr(piece,'symbol'):
+                groups.setdefault(piece.symbol(),[]).append(visual)
+        templates={}
+        limits={}
+        for symbol,samples in groups.items():
+            template=tuple(statistics.median(values)
+                           for values in zip(*samples))
+            spread=max((self._template_distance(sample,template)
+                        for sample in samples),default=0.)
+            templates[symbol]=template
+            limits[symbol]=max(12.,spread*2.5+5.)
+        if len(templates)==12:
+            self.piece_templates=templates
+            self.piece_template_limits=limits
+
+    def _classify_full_board(self, feat, signature):
+        if len(self.piece_templates)!=12:
+            self.full_board_known_squares=0
+            return None
+        occupancy=self._screen_occupancy(feat)
+        result=[]
+        for index,(seen,visual) in enumerate(zip(occupancy,signature)):
+            if seen==0:
+                result.append('.')
+                continue
+            if seen is None:
+                result.append(None)
+                continue
+            ranked=sorted(
+                (self._template_distance(visual,template),symbol)
+                for symbol,template in self.piece_templates.items()
+            )
+            best_distance,symbol=ranked[0]
+            second_distance=ranked[1][0] if len(ranked)>1 else 1e9
+            limit=self.piece_template_limits.get(symbol,12.)
+            result.append(symbol if (best_distance<=limit and
+                                      second_distance-best_distance>=1.5)
+                          else None)
+        self.full_board_known_squares=sum(value is not None for value in result)
+        return result
+
+    def _full_board_score(self, board, piece_map=None, black_bottom=None):
+        piece_map=self.latest_piece_map if piece_map is None else piece_map
+        if piece_map is None:
+            return 64,[]
+        orientation=self.black_bottom if black_bottom is None else black_bottom
+        mismatches=[]
+        for index,observed in enumerate(piece_map):
+            if observed is None:
+                continue
+            piece=board.piece_at(sq_for_index(index,orientation))
+            expected='.' if piece is None else piece.symbol()
+            if observed!=expected:
+                mismatches.append(index)
+        return len(mismatches),mismatches
+
+    def _find_full_board_recovery(self, max_plies=4, beam_width=72):
+        piece_map=self.latest_piece_map
+        if self.board is None or piece_map is None:
+            return None
+        known=sum(value is not None for value in piece_map)
+        occupied=sum(value not in (None,'.') for value in piece_map)
+        if known<48 or occupied<4:
+            return None
+        frontier=[(self._full_board_score(self.board,piece_map)[0],self.board,())]
+        for _depth in range(1,max_plies+1):
+            expanded={}
+            for _score,board,line in frontier:
+                for move in board.legal_moves:
+                    candidate=board.copy(stack=True);candidate.push(move)
+                    moves=line+(move,)
+                    score,_mismatches=self._full_board_score(candidate,piece_map)
+                    key=candidate.fen()
+                    previous=expanded.get(key)
+                    if previous is None or score<previous[0]:
+                        expanded[key]=(score,candidate,moves)
+            exact=[item for item in expanded.values() if item[0]==0]
+            if exact:
+                equivalent={}
+                for item in exact:
+                    board=item[1]
+                    key=(board.board_fen(),board.turn,board.castling_rights,
+                         tuple(sorted(move.uci() for move in board.legal_moves)))
+                    equivalent.setdefault(key,item)
+                return (next(iter(equivalent.values()))[2]
+                        if len(equivalent)==1 else None)
+            frontier=sorted(expanded.values(),key=lambda item:item[0])[:beam_width]
+            if not frontier:
+                break
+        return None
+
+    def _confirm_full_board_recovery(self, moves, signature):
+        if not moves:
+            return None
+        key='full|'+'|'.join(move.uci() for move in moves)
+        if key==self.pending:self.confirmations+=1
+        else:self.pending=key;self.confirmations=1
+        if self.confirmations<2:
+            return 'confirming_full_position',False
+        for move in moves:
+            self.board.push(move)
+        _score,self.full_board_mismatch_squares=self._full_board_score(self.board)
+        self.last_verified_fen=self.board.fen()
+        self.last_confirmed_move=moves[-1].uci()
+        self.missing_move_count+=max(0,len(moves)-1)
+        self.recovery_attempt_count+=1
+        self.sync_failure_reason=''
+        self.reference_signature=signature
+        self.pending=None;self.confirmations=0;self.out_of_sync=0
+        self.noisy_squares.clear()
+        return 'moves_screen_resync_'+'_'.join(move.uci() for move in moves),True
+
+    def _board_from_piece_map(self, piece_map, turn):
+        if piece_map is None or any(value is None for value in piece_map):
+            return None
+        board=chess.Board(None)
+        for index,symbol in enumerate(piece_map):
+            if symbol!='.':
+                board.set_piece_at(sq_for_index(index,self.black_bottom),
+                                   chess.Piece.from_symbol(symbol))
+        board.turn=turn
+        board.castling_rights=chess.BB_EMPTY
+        board.ep_square=None
+        board.halfmove_clock=0
+        board.fullmove_number=1
+        return board if board.is_valid() else None
+
+    def _start_midgame_bootstrap(self, feat, signature, rect):
+        if not self.visual_model_loaded or self.prototypes is None:
+            return False
+        piece_map=self._classify_full_board(feat,signature)
+        candidates=[]
+        for orientation in (False,True):
+            self.black_bottom=orientation
+            for turn in (chess.WHITE,chess.BLACK):
+                board=self._board_from_piece_map(piece_map,turn)
+                if board is not None:candidates.append((orientation,board))
+        if not candidates:
+            return False
+        self.bootstrap_candidates=candidates
+        self.black_bottom=candidates[0][0]
+        self.rect=rect
+        self.reference_signature=signature
+        self.latest_piece_map=piece_map
+        self.pending=None;self.confirmations=0
+        return True
+
+    def _midgame_bootstrap_transition(self, piece_map, max_plies=2):
+        exact=[]
+        frontier=[(orientation,board,())
+                  for orientation,board in self.bootstrap_candidates]
+        for _depth in range(max_plies):
+            following=[]
+            for orientation,board,line in frontier:
+                for move in board.legal_moves:
+                    candidate=board.copy(stack=True);candidate.push(move)
+                    moves=line+(move,)
+                    following.append((orientation,candidate,moves))
+                    if self._full_board_score(
+                            candidate,piece_map,orientation)[0]==0:
+                        exact.append((orientation,candidate,moves))
+            if exact:break
+            frontier=following
+        equivalent={}
+        for orientation,board,moves in exact:
+            key=(orientation,board.board_fen(),board.turn,board.castling_rights,
+                 tuple(sorted(move.uci() for move in board.legal_moves)))
+            equivalent.setdefault(key,(orientation,board,moves))
+        return next(iter(equivalent.values())) if len(equivalent)==1 else None
+
+    def _observe_midgame_bootstrap(self, feat, signature, rect):
+        if rect!=self.rect:
+            self.bootstrap_candidates=[]
+            return Snapshot('',rect,self.black_bottom,
+                            'midgame_board_repositioned',False,False)
+        piece_map=self._classify_full_board(feat,signature)
+        transition=self._midgame_bootstrap_transition(piece_map)
+        if transition is None:
+            self.pending=None;self.confirmations=0
+            return Snapshot('',rect,self.black_bottom,
+                            'midgame_waiting_for_next_move',False,False)
+        orientation,candidate,moves=transition
+        key='bootstrap|'+'|'.join(move.uci() for move in moves)
+        if key==self.pending:self.confirmations+=1
+        else:self.pending=key;self.confirmations=1
+        if self.confirmations<2:
+            return Snapshot('',rect,self.black_bottom,
+                            'confirming_midgame_position',False,False)
+        self.board=candidate
+        self.black_bottom=orientation
+        self.bootstrap_candidates=[]
+        self.reference_signature=signature
+        self.latest_piece_map=piece_map
+        self.last_verified_fen=candidate.fen()
+        self.last_confirmed_move=moves[-1].uci()
+        self.pending=None;self.confirmations=0;self.out_of_sync=0
+        _score,self.full_board_mismatch_squares=self._full_board_score(candidate)
+        return Snapshot(candidate.fen(),rect,self.black_bottom,
+                        'midgame_screen_synced_after_'+moves[-1].uci(),True,True)
 
     def _recover_opening_history(self, feat, max_plies=2):
         frontier=[(self.board, ())]
@@ -487,11 +748,20 @@ class BoardTracker:
             return Snapshot('',(0,0,0),False,'board_not_found',False,False)
         feat=features(img,rect)
         self.latest_features=feat
+        frame_signature=self._signature(img,rect)
         if self.board is None:
-            if not initial_setup(feat) or not self._init_board(feat,rect):
-                return Snapshot('',rect,False,'need_start_position',False,False)
-            self.reference_signature=self._signature(img,rect)
-            return Snapshot(self.board.fen(),rect,self.black_bottom,'tracking_started',True,True)
+            if self.bootstrap_candidates:
+                return self._observe_midgame_bootstrap(feat,frame_signature,rect)
+            saved_model=self.export_visual_model()
+            if initial_setup(feat) and self._init_board(feat,rect,frame_signature):
+                self.reference_signature=frame_signature
+                return Snapshot(self.board.fen(),rect,self.black_bottom,
+                                'tracking_started',True,True)
+            if saved_model is not None:self.import_visual_model(saved_model)
+            if self._start_midgame_bootstrap(feat,frame_signature,rect):
+                return Snapshot('',rect,self.black_bottom,
+                                'midgame_board_detected_waiting_for_move',False,False)
+            return Snapshot('',rect,False,'need_start_position_or_saved_theme',False,False)
 
         if self.noisy_squares:
             raw=set(self._screen_conflicts(feat,self.board,False))
@@ -501,11 +771,14 @@ class BoardTracker:
             # Board movement or reflow: coordinates are not trustworthy until
             # the position is captured again. Relearn the visual reference.
             self.rect=rect
-            self.reference_signature=self._signature(img,rect)
+            self.reference_signature=frame_signature
+            self.latest_piece_map=self._classify_full_board(feat,frame_signature)
             self.pending=None;self.confirmations=0
             return Snapshot(self.board.fen(),rect,self.black_bottom,'board_repositioned',False,False)
 
-        new_signature=self._signature(img,rect)
+        new_signature=frame_signature
+        self.latest_piece_map=self._classify_full_board(feat,new_signature)
+        _full_score,self.full_board_mismatch_squares=self._full_board_score(self.board)
         delta=self._diff(self.reference_signature,new_signature)
         peaks=sorted(delta,reverse=True)
         peak2=peaks[1]
@@ -528,7 +801,7 @@ class BoardTracker:
                 self.out_of_sync = 0
                 self.reset_confirmations = 0
                 self.reference_signature = None
-                if self._init_board(feat, rect):
+                if self._init_board(feat,rect,new_signature):
                     self.reference_signature = new_signature
                     return Snapshot(self.board.fen(), rect, self.black_bottom, 'new_game', True, True)
         else:
@@ -538,13 +811,28 @@ class BoardTracker:
         # No changed pieces: analyze current *confirmed* position. Do not
         # mistake benign flicker/coordinate text for an opponent move.
         if peak2<7.0:
-            self.pending=None;self.confirmations=0
             if self._screen_conflicts(feat,self.board):
+                moves=self._find_full_board_recovery()
+                recovery=self._confirm_full_board_recovery(moves,new_signature)
+                if recovery is not None:
+                    status,confirmed=recovery
+                    return Snapshot(self.board.fen(),rect,self.black_bottom,
+                                    status,confirmed,confirmed)
+                self.pending=None;self.confirmations=0
                 self.out_of_sync+=1
                 return Snapshot(self.board.fen(),rect,self.black_bottom,
                                 'visual_position_mismatch',False,False)
+            self.pending=None;self.confirmations=0
             self.out_of_sync=0
             return Snapshot(self.board.fen(),rect,self.black_bottom,'tracking',False,True)
+
+        if isinstance(self.pending,str) and self.pending.startswith('full|'):
+            moves=self._find_full_board_recovery()
+            recovery=self._confirm_full_board_recovery(moves,new_signature)
+            if recovery is not None:
+                status,confirmed=recovery
+                return Snapshot(self.board.fen(),rect,self.black_bottom,
+                                status,confirmed,confirmed)
 
         ranked=self._rank_one_move(feat,delta)
         winner=ranked[0] if ranked else None
@@ -561,10 +849,17 @@ class BoardTracker:
                 candidate.push(winner[1])
                 if not self._candidate_visual_ok(
                         feat,candidate,self._affected(winner[1])):
+                    moves=self._find_full_board_recovery()
+                    recovery=self._confirm_full_board_recovery(moves,new_signature)
+                    if recovery is not None:
+                        status,confirmed=recovery
+                        return Snapshot(self.board.fen(),rect,self.black_bottom,
+                                        status,confirmed,confirmed)
                     self.pending=None;self.confirmations=0
                     return Snapshot(self.board.fen(),rect,self.black_bottom,
                                     'candidate_occupancy_mismatch',False,False)
                 self.board.push(winner[1])
+                _score,self.full_board_mismatch_squares=self._full_board_score(self.board)
                 self.last_verified_fen=self.board.fen()
                 self.last_confirmed_move=uci
                 self.sync_failure_reason=''
@@ -588,10 +883,17 @@ class BoardTracker:
                 candidate=once.copy(stack=False);candidate.push(second)
                 affected=self._affected(first)|self._affected(second,once)
                 if not self._candidate_visual_ok(feat,candidate,affected):
+                    moves=self._find_full_board_recovery()
+                    recovery=self._confirm_full_board_recovery(moves,new_signature)
+                    if recovery is not None:
+                        status,confirmed=recovery
+                        return Snapshot(self.board.fen(),rect,self.black_bottom,
+                                        status,confirmed,confirmed)
                     self.pending=None;self.confirmations=0
                     return Snapshot(self.board.fen(),rect,self.black_bottom,
                                     'candidate_occupancy_mismatch',False,False)
                 self.board.push(first);self.board.push(second)
+                _score,self.full_board_mismatch_squares=self._full_board_score(self.board)
                 self.last_verified_fen=self.board.fen()
                 self.last_confirmed_move=second.uci()
                 self.missing_move_count += 1
@@ -602,6 +904,12 @@ class BoardTracker:
                                 'moves_'+first.uci()+'_'+second.uci(),True,True)
             return Snapshot(self.board.fen(),rect,self.black_bottom,'confirming_two_moves',False,False)
 
+        moves=self._find_full_board_recovery()
+        recovery=self._confirm_full_board_recovery(moves,new_signature)
+        if recovery is not None:
+            status,confirmed=recovery
+            return Snapshot(self.board.fen(),rect,self.black_bottom,
+                            status,confirmed,confirmed)
         self.pending=None;self.confirmations=0
         self.out_of_sync+=1
         self.recovery_attempt_count += 1

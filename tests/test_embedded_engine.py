@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 import chess
+from PIL import Image,ImageDraw,ImageFont
 
 
 PYTHON_DIR = Path(__file__).resolve().parents[1] / 'app' / 'src' / 'main' / 'python'
@@ -27,6 +28,121 @@ for black_bottom in (False, True):
 print('PASS reconstructs 1.Nh3 when the initial frame was missed')
 
 
+symbols='PNBRQKpnbrqk'
+template_pixels={symbol:(index*20,)*32
+                 for index,symbol in enumerate(symbols,1)}
+
+
+def full_signature(board,black_bottom):
+    result=[]
+    for index in range(64):
+        piece=board.piece_at(vision.sq_for_index(index,black_bottom))
+        result.append((0,)*32 if piece is None else template_pixels[piece.symbol()])
+    return result
+
+
+for black_bottom in (False,True):
+    tracker=vision.BoardTracker()
+    tracker.board=chess.Board()
+    tracker.black_bottom=black_bottom
+    tracker.prototypes={0:(0.05,0.0),1:(0.4,10.0),-1:(0.4,-10.0)}
+    tracker._learn_piece_templates(full_signature(tracker.board,black_bottom))
+    assert len(tracker.piece_templates)==12
+
+    target=chess.Board()
+    expected=('e2e4','e7e5','g1f3')
+    for uci in expected:target.push_uci(uci)
+    features=[tracker.prototypes[value]
+              for value in vision.color_map(target,black_bottom)]
+    signature=full_signature(target,black_bottom)
+    tracker.latest_piece_map=tracker._classify_full_board(features,signature)
+    assert tracker._full_board_score(target)[0]==0
+    recovery=tracker._find_full_board_recovery(max_plies=3)
+    assert recovery is not None and len(recovery)==3
+    assert tracker._confirm_full_board_recovery(recovery,signature)[1] is False
+    assert tracker._confirm_full_board_recovery(recovery,signature)[1] is True
+    assert tracker.board.board_fen()==target.board_fen()
+    assert tracker.board.turn==target.turn
+    assert set(tracker.board.legal_moves)==set(target.legal_moves)
+print('PASS full-board screen snapshot recovers three missed plies')
+
+
+source=vision.BoardTracker()
+source.board=chess.Board()
+source.black_bottom=False
+source.prototypes={0:(0.05,0.0),1:(0.4,10.0),-1:(0.4,-10.0)}
+source._learn_piece_templates(full_signature(source.board,False))
+model=source.export_visual_model()
+for black_bottom in (False,True):
+    fresh=vision.BoardTracker()
+    assert fresh.import_visual_model(model)
+    midgame=chess.Board()
+    for uci in ('e2e4','e7e5','g1f3','b8c6','f1b5','a7a6','b5a4','g8f6'):
+        midgame.push_uci(uci)
+    mid_features=[fresh.prototypes[value]
+                  for value in vision.color_map(midgame,black_bottom)]
+    mid_signature=full_signature(midgame,black_bottom)
+    assert fresh._start_midgame_bootstrap(
+        mid_features,mid_signature,(0,0,480))
+    midgame.push_uci('d2d3')
+    next_features=[fresh.prototypes[value]
+                   for value in vision.color_map(midgame,black_bottom)]
+    next_signature=full_signature(midgame,black_bottom)
+    pending=fresh._observe_midgame_bootstrap(
+        next_features,next_signature,(0,0,480))
+    synced=fresh._observe_midgame_bootstrap(
+        next_features,next_signature,(0,0,480))
+    assert pending.status=='confirming_midgame_position',pending
+    assert synced.trusted and fresh.board.board_fen()==midgame.board_fen(),synced
+    assert fresh.board.turn==midgame.turn
+    assert fresh.black_bottom==black_bottom
+print('PASS saved piece templates bootstrap both midgame orientations')
+
+
+def test_font(size):
+    candidates=(Path('C:/Windows/Fonts/seguisym.ttf'),
+                Path('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'))
+    for candidate in candidates:
+        if candidate.is_file():return ImageFont.truetype(str(candidate),size)
+    return ImageFont.load_default()
+
+
+glyphs={'P':'♙','N':'♘','B':'♗','R':'♖','Q':'♕','K':'♔',
+        'p':'♟','n':'♞','b':'♝','r':'♜','q':'♛','k':'♚'}
+font=test_font(44)
+
+
+def render_full_board(board,black_bottom=False):
+    image=Image.new('RGB',(480,1050),(25,31,37));draw=ImageDraw.Draw(image)
+    top=315;cell=60
+    for row in range(8):
+        for col in range(8):
+            color=(237,218,188) if (row+col)%2==0 else (181,136,99)
+            draw.rectangle((col*cell,top+row*cell,(col+1)*cell-1,
+                            top+(row+1)*cell-1),fill=color)
+            piece=board.piece_at(vision.sq_for_index(row*8+col,black_bottom))
+            if piece is None:continue
+            fill=(246,241,224) if piece.color else (24,27,32)
+            stroke=(35,36,37) if piece.color else (240,240,210)
+            draw.text((col*cell+7,top+row*cell+3),glyphs[piece.symbol()],
+                      font=font,fill=fill,stroke_width=1,stroke_fill=stroke)
+    return image
+
+
+tracker=vision.BoardTracker()
+tracker.observe(render_full_board(chess.Board()))
+assert len(tracker.piece_templates)==12
+target=chess.Board()
+for uci in ('e2e4','e7e5','g1f3'):target.push_uci(uci)
+snapshots=[tracker.observe(render_full_board(target))]
+assert tracker.full_board_known_squares>=48,tracker.full_board_known_squares
+assert tracker._full_board_score(target)[0]==0,tracker._full_board_score(target)
+snapshots.extend(tracker.observe(render_full_board(target)) for _ in range(3))
+assert any(snap.status=='confirming_full_position' for snap in snapshots),snapshots
+assert snapshots[-1].trusted and tracker.board.board_fen()==target.board_fen(),snapshots
+print('PASS screenshot templates recover a complete board after three missed plies')
+
+
 class FakeSnapshot:
     def __init__(self, trusted=False, black_bottom=False, status='board_not_found'):
         self.fen = ''
@@ -47,6 +163,10 @@ class FakeTracker:
         self.recovery_attempt_count = 0
         self.sync_failure_reason = ''
         self.noisy_squares = set()
+        self.full_board_known_squares = 0
+        self.full_board_mismatch_squares = []
+        self.visual_model_loaded = False
+        self.bootstrap_candidates = []
         self.snapshot = FakeSnapshot()
 
     def observe(self, _image):
