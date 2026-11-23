@@ -212,6 +212,10 @@ class BoardTracker:
         if abs(self.prototypes[1][1] - self.prototypes[-1][1]) < 3:
             self.board = None
             return False
+        if self._screen_conflicts(feat, self.board) and not self._recover_opening_history(feat):
+            self.board = None
+            self.prototypes = None
+            return False
         self.pending=None; self.confirmations=0; self.reset_confirmations=0
         self.out_of_sync=0
         self.opening_confirmations=0
@@ -319,6 +323,32 @@ class BoardTracker:
         return sum(min(5,((f[0]-self.prototypes[c][0])/ink_scale)**2)*1.5+
                    min(4,((f[1]-self.prototypes[c][1])/light_scale)**2)*.55
                    for f,c in zip(feat,classes))
+
+    def _recover_opening_history(self, feat, max_plies=2):
+        frontier=[(self.board, ())]
+        exact=[]
+        for _depth in range(max_plies):
+            following=[]
+            for board,line in frontier:
+                for move in board.legal_moves:
+                    candidate=board.copy(stack=True)
+                    candidate.push(move)
+                    moves=line+(move,)
+                    following.append((candidate,moves))
+                    if not self._screen_conflicts(feat,candidate):
+                        cost=self._cost(feat,color_map(candidate,self.black_bottom))
+                        exact.append((cost,candidate,moves))
+            frontier=following
+        if not exact:
+            return False
+        exact.sort(key=lambda item:item[0])
+        if len(exact)>1 and exact[1][0]-exact[0][0]<2.5:
+            return False
+        _cost,candidate,moves=exact[0]
+        self.board=candidate
+        self.last_verified_fen=candidate.fen()
+        self.last_confirmed_move=moves[-1].uci()
+        return True
 
     @staticmethod
     def _signature(img, rect):

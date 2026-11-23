@@ -105,6 +105,22 @@ for flip in (False,True):
     assert tracker.out_of_sync == 0 and tracker.pending is None
     print('PASS',flip,'rect',found,'transitions',second.status,second_black.status,restarted.status)
 
+for flip in (False,True):
+    board=Board(); board.push_uci('e2e4')
+    tracker=v.BoardTracker()
+    recovered=tracker.observe(render(board,flip))
+    assert recovered.trusted and recovered.fen=='e2e4',(flip,recovered)
+    assert tracker.last_confirmed_move=='e2e4'
+    print('PASS bootstrap after missed first move',flip)
+
+for flip in (False,True):
+    board=Board(); board.push_uci('e2e4'); board.push_uci('e7e5')
+    tracker=v.BoardTracker()
+    recovered=tracker.observe(render(board,flip))
+    assert recovered.trusted and recovered.fen=='e2e4,e7e5',(flip,recovered)
+    assert tracker.last_confirmed_move=='e7e5'
+    print('PASS bootstrap after missed first exchange',flip)
+
 # fullmove_number remains 1 after White's first move. A new opening must still
 # be recognized instead of treating the returning pawn as an impossible move.
 for flip in (False,True):

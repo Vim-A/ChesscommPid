@@ -87,6 +87,8 @@ public final class CaptureService extends Service {
         if(data==null){stopSelf();return START_NOT_STICKY;}
         projection=manager.getMediaProjection(intent.getIntExtra(EXTRA_RESULT,0),data);
         if(projection==null){stopSelf();return START_NOT_STICKY;}
+        sp.edit().remove("playerColor").remove("best").remove("mid").remove("worst")
+                .remove("fen").remove("analysisId").remove("pvText").apply();
         captureThread=new HandlerThread("ChessCapture");captureThread.start();
         captureHandler=new Handler(captureThread.getLooper());
         DisplayMetrics metrics=new DisplayMetrics();
@@ -149,12 +151,6 @@ public final class CaptureService extends Service {
                                          needsStableFrame=false;
                                          lastFrame=jpg;
                                          processedFrameCount++;
-                                         // Remove old recommendations immediately, before processing
-
-                                        // a new screen frame. The next response must validate FEN.
-                                        sp.edit().putString("scanStatus","checking_position")
-                                                .remove("best").remove("mid").remove("worst").apply();
-                                        ui.post(OverlayService::refresh);
                                         io.execute(()->observe(jpg,(double)ow/newW,(double)oh/newH));
                                     }
                                 } finally {image.close();}
@@ -162,7 +158,7 @@ public final class CaptureService extends Service {
                         }
                     } catch(Exception e) {busy.set(false);}
                     finally {OverlayService.setScanHidden(false);}
-                },200);
+                },50);
             }
             ui.postDelayed(this,400);
         }

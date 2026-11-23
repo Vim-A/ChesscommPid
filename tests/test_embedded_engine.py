@@ -10,6 +10,21 @@ import chess
 PYTHON_DIR = Path(__file__).resolve().parents[1] / 'app' / 'src' / 'main' / 'python'
 sys.path.insert(0, str(PYTHON_DIR))
 engine = importlib.import_module('embedded_engine')
+vision = importlib.import_module('auto_vision')
+
+
+for black_bottom in (False, True):
+    tracker = vision.BoardTracker()
+    tracker.board = chess.Board()
+    tracker.black_bottom = black_bottom
+    tracker.prototypes = {0: (0.05, 0.0), 1: (0.4, 10.0), -1: (0.4, -10.0)}
+    observed = chess.Board()
+    observed.push_uci('g1h3')
+    features = [tracker.prototypes[value]
+                for value in vision.color_map(observed, black_bottom)]
+    assert tracker._recover_opening_history(features)
+    assert tracker.board.fen() == observed.fen()
+print('PASS reconstructs 1.Nh3 when the initial frame was missed')
 
 
 class FakeSnapshot:
