@@ -195,24 +195,22 @@ class BoardTracker:
         self.sync_failure_reason=''
 
     def _init_board(self, feat, rect):
-        # White pieces are typically lighter than black pieces, across the
-        # standard Chess.com piece themes. Strongly themed sets may fail.
+        board = chess.Board()
         top = med([f[1] for f in feat[:16]])
         bottom = med([f[1] for f in feat[48:]])
-        if abs(top-bottom)<2.5:
+        if abs(top - bottom) < 2.5:
             return False
-        self.black_bottom = top>bottom
-        self.board=chess.Board()
-        self.rect=rect
-        classes=color_map(self.board,self.black_bottom)
-        self.prototypes={
+        self.black_bottom = top > bottom
+        self.board = board
+        self.rect = rect
+        classes = color_map(board, self.black_bottom)
+        self.prototypes = {
             k: (med([f[0] for f,c in zip(feat,classes) if c==k]),
                 med([f[1] for f,c in zip(feat,classes) if c==k]))
             for k in (-1,0,1)
         }
-        # If white/black piece colors aren't distinguishable, don't guess.
-        if abs(self.prototypes[1][1]-self.prototypes[-1][1])<3:
-            self.board=None
+        if abs(self.prototypes[1][1] - self.prototypes[-1][1]) < 3:
+            self.board = None
             return False
         self.pending=None; self.confirmations=0; self.reset_confirmations=0
         self.out_of_sync=0

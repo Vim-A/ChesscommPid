@@ -32,6 +32,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** No Accessibility Service, root, or Chess.com injection is used. */
@@ -51,6 +52,11 @@ public final class CaptureService extends Service {
     private boolean stopped=false;
     private volatile boolean pythonInitialized=false;
     private SharedPreferences sp;
+    private long capturedFrameCount;
+    private long processedFrameCount;
+    private long skippedFrameCount;
+    private long lastFrameTimestamp;
+    private byte[] lastFrame;
 
     @Override public void onCreate() {
         super.onCreate();
@@ -95,7 +101,7 @@ public final class CaptureService extends Service {
         reader=ImageReader.newInstance(width,height,PixelFormat.RGBA_8888,2);
         display=projection.createVirtualDisplay("ChessTrainingFullScreen",width,height,density,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,reader.getSurface(),null,captureHandler);
-        ui.postDelayed(loop,1000);
+        ui.postDelayed(loop,400);
         return START_NOT_STICKY;
     }
     private void resize(int w,int h) {
@@ -130,8 +136,18 @@ public final class CaptureService extends Service {
                                         ByteArrayOutputStream bytes=new ByteArrayOutputStream();
                                         small.compress(Bitmap.CompressFormat.JPEG,82,bytes);
                                         small.recycle();
-                                        byte[] jpg=bytes.toByteArray();
-                                        // Remove old recommendations immediately, before processing
+                                         byte[] jpg=bytes.toByteArray();
+                                         capturedFrameCount++;
+                                         lastFrameTimestamp=android.os.SystemClock.elapsedRealtime();
+                                         if (lastFrame != null && Arrays.equals(lastFrame, jpg)) {
+                                             skippedFrameCount++;
+                                             busy.set(false);
+                                             return;
+                                         }
+                                         lastFrame=jpg;
+                                         processedFrameCount++;
+                                         // Remove old recommendations immediately, before processing
+
                                         // a new screen frame. The next response must validate FEN.
                                         sp.edit().putString("scanStatus","checking_position")
                                                 .remove("best").remove("mid").remove("worst").apply();
@@ -184,6 +200,14 @@ public final class CaptureService extends Service {
                         .remove("best").remove("mid").remove("worst").apply();
                 ui.post(OverlayService::refresh);
                 return;
+            }
+            JSONObject diagnostics=obj.optJSONObject("diagnostics");
+            if (diagnostics != null) {
+                sp.edit().putString("trackingDiagnostics", diagnostics.toString())
+                        .putLong("capturedFrameCount", capturedFrameCount)
+                        .putLong("processedFrameCount", processedFrameCount)
+                        .putLong("skippedFrameCount", skippedFrameCount)
+                        .putLong("lastFrameTimestamp", lastFrameTimestamp).apply();
             }
             String status=obj.optString("status","");
             String warning=obj.optString("engine_warning","");
