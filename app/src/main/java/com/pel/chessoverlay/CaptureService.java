@@ -213,6 +213,10 @@ public final class CaptureService extends Service {
                         .apply();
             }
             String status=obj.optString("status","");
+            String responsePlayerColor=obj.optString("playerColor","");
+            String sideToMove=obj.optString("sideToMove","");
+            boolean playerTurn=!responsePlayerColor.isEmpty()
+                    && responsePlayerColor.equals(sideToMove);
             needsStableFrame=status.startsWith("confirming_")
                     || "syncing_position".equals(status)
                     || "visual_position_mismatch".equals(status)
@@ -221,12 +225,14 @@ public final class CaptureService extends Service {
             String warning=obj.optString("engine_warning","");
             if(!warning.isEmpty())status += " | engine: " + warning;
             SharedPreferences.Editor edit=sp.edit().putString("scanStatus",status)
+                     .putString("playerColor",responsePlayerColor)
+                     .putString("sideToMove",sideToMove)
                      .remove("best").remove("mid").remove("worst").remove("pvText")
                      .remove("fen").remove("analysisId");
 
             JSONObject rect=obj.optJSONObject("rect");
             String fen=obj.optString("fen","");
-            if(obj.optBoolean("trusted",false) && rect!=null
+            if(obj.optBoolean("trusted",false) && playerTurn && rect!=null
                     && rect.optInt("size")>0 && !fen.isEmpty()) {
                 edit.putInt("x",(int)Math.round(rect.optDouble("x")*scaleX));
                 edit.putInt("y",(int)Math.round(rect.optDouble("y")*scaleY));
@@ -242,7 +248,8 @@ public final class CaptureService extends Service {
                      if(mv==null)continue;
                      String uci=mv.optString("uci","");
                      String key=i==0?"best":i==1?"mid":"worst";
-                     if(uci.matches("[a-h][1-8][a-h][1-8][qrbn]?")) {
+                     if(uci.matches("[a-h][1-8][a-h][1-8][qrbn]?")
+                             && moveStartsFromPlayerPiece(fen,uci,responsePlayerColor)) {
                          edit.putString(key,uci);
                          edit.putString(key+"Score", formatScore(mv));
                          pvText.append("\\n").append(i == 0 ? "BEST " : "ALT ").append(mv.optString("san", uci));
@@ -274,6 +281,29 @@ public final class CaptureService extends Service {
             return "M" + move.optInt("mate");
         }
         return String.format(java.util.Locale.US, "%+.2f", move.optDouble("cp", 0) / 100.0);
+    }
+    private boolean moveStartsFromPlayerPiece(String fen,String uci,String playerColor) {
+        if(fen==null||uci==null||uci.length()<2)return false;
+        String[] fields=fen.split(" ",2);
+        String[] ranks=fields[0].split("/");
+        if(ranks.length!=8)return false;
+        int targetFile=uci.charAt(0)-'a';
+        int targetRank=8-(uci.charAt(1)-'0');
+        if(targetFile<0||targetFile>7||targetRank<0||targetRank>7)return false;
+        int file=0;
+        for(char token:ranks[targetRank].toCharArray()) {
+            if(Character.isDigit(token)) {
+                file+=token-'0';
+            } else {
+                if(file==targetFile) {
+                    return "white".equals(playerColor)
+                            ? Character.isUpperCase(token)
+                            : "black".equals(playerColor)&&Character.isLowerCase(token);
+                }
+                file++;
+            }
+        }
+        return false;
     }
     @Override public void onDestroy() {
         stopped=true;ui.removeCallbacks(loop);

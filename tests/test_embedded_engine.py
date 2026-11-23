@@ -74,5 +74,9 @@ assert black_board['playerColor'] == 'black'
 assert black_board['sideToMove'] == 'white'
 
 explicit_white = json.loads(engine.observe(b'frame', 'training', ' WHITE '))
-assert explicit_white['playerColor'] == 'white'
+assert explicit_white['playerColor'] == 'black'
+
+tracker.snapshot = FakeSnapshot(True, False, 'tracking_started')
+trusted_white = json.loads(engine.observe(b'frame', 'training', 'black'))
+assert trusted_white['playerColor'] == 'white'
 print('PASS player color waits for trusted board orientation')

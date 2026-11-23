@@ -28,11 +28,9 @@ _session_id = uuid.uuid4().hex
 
 def _resolved_player_color(player_color, snap):
     normalized = str(player_color or '').strip().lower()
-    if normalized in ('white', 'black'):
-        return normalized
     if snap.trusted and _tracker.board is not None:
         return 'black' if snap.black_bottom else 'white'
-    return ''
+    return normalized if normalized in ('white', 'black') else ''
 
 
 def initialize(path: str):
