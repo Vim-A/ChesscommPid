@@ -46,6 +46,7 @@ class FakeTracker:
         self.missing_move_count = 0
         self.recovery_attempt_count = 0
         self.sync_failure_reason = ''
+        self.noisy_squares = set()
         self.snapshot = FakeSnapshot()
 
     def observe(self, _image):

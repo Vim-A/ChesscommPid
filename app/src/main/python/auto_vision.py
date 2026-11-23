@@ -193,6 +193,7 @@ class BoardTracker:
         self.missing_move_count=0
         self.recovery_attempt_count=0
         self.sync_failure_reason=''
+        self.noisy_squares=set()
 
     def _init_board(self, feat, rect):
         board = chess.Board()
@@ -220,6 +221,7 @@ class BoardTracker:
         self.out_of_sync=0
         self.opening_confirmations=0
         self.reference_signature=None
+        self.noisy_squares=set()
         self.generation+=1
         return True
 
@@ -253,7 +255,7 @@ class BoardTracker:
         r, c = divmod(square, 8)
         return (r if self.black_bottom else 7-r) * 8 + (7-c if self.black_bottom else c)
 
-    def verify_observed_position(self, feat=None, board=None):
+    def verify_observed_position(self, feat=None, board=None, ignore_known_noise=True):
         """Return a complete occupancy audit before engine analysis.
 
         Screenshot heuristics cannot identify piece type reliably, so this audit
@@ -266,22 +268,45 @@ class BoardTracker:
             return {'verified': False, 'reason': 'missing_observation', 'conflicts': list(range(64))}
         observed = self._screen_occupancy(feat)
         model = color_map(board, self.black_bottom)
-        conflicts = [
+        raw_conflicts = [
             {'screen_index': index, 'expected_occupied': bool(model[index]), 'observed': seen}
             for index, seen in enumerate(observed)
             if seen is not None and bool(seen) != bool(model[index])
         ]
+        ignored = ([item for item in raw_conflicts
+                    if item['screen_index'] in self.noisy_squares]
+                   if ignore_known_noise and board is self.board else [])
+        ignored_indices = {item['screen_index'] for item in ignored}
+        conflicts = [item for item in raw_conflicts
+                     if item['screen_index'] not in ignored_indices]
         return {
             'verified': not conflicts,
             'orientation_black_bottom': self.black_bottom,
             'squares_checked': 64,
             'conflicts': conflicts,
+            'ignored_conflicts': ignored,
             'fen': board.fen() if hasattr(board, 'fen') else '',
         }
 
-    def _screen_conflicts(self, feat, board):
+    def _screen_conflicts(self, feat, board, ignore_known_noise=True):
         """Detect positions whose visual occupancy disagrees with legal board."""
-        return [item['screen_index'] for item in self.verify_observed_position(feat, board)['conflicts']]
+        audit=self.verify_observed_position(feat,board,ignore_known_noise)
+        return [item['screen_index'] for item in audit['conflicts']]
+
+    def _candidate_visual_ok(self, feat, candidate, affected):
+        before=set(self._screen_conflicts(feat,self.board,False))
+        after=set(self._screen_conflicts(feat,candidate,False))
+        if not after:
+            self.noisy_squares.clear()
+            return True
+        affected=set(affected)
+        move_noise=len(after)<=2 and after.issubset(affected)
+        old_noise=(len(after)<=2 and len(after)<len(before)
+                   and after.issubset(before|affected))
+        if not move_noise and not old_noise:
+            return False
+        self.noisy_squares=after
+        return True
 
     def visually_allows(self, move):
         """Final screenshot cross-check for an engine candidate.
@@ -292,6 +317,8 @@ class BoardTracker:
         if self.board is None or self.latest_features is None or move not in self.board.legal_moves:
             return False
         visual = self._screen_occupancy(self.latest_features)
+        for index in self.noisy_squares:
+            visual[index]=None
         origin = self._screen_index(move.from_square)
         if visual[origin] == 0:
             return False
@@ -466,6 +493,10 @@ class BoardTracker:
             self.reference_signature=self._signature(img,rect)
             return Snapshot(self.board.fen(),rect,self.black_bottom,'tracking_started',True,True)
 
+        if self.noisy_squares:
+            raw=set(self._screen_conflicts(feat,self.board,False))
+            self.noisy_squares.intersection_update(raw)
+
         if self.rect!=rect:
             # Board movement or reflow: coordinates are not trustworthy until
             # the position is captured again. Relearn the visual reference.
@@ -528,7 +559,8 @@ class BoardTracker:
             if self.confirmations>=2:
                 candidate=self.board.copy(stack=False)
                 candidate.push(winner[1])
-                if self._screen_conflicts(feat,candidate):
+                if not self._candidate_visual_ok(
+                        feat,candidate,self._affected(winner[1])):
                     self.pending=None;self.confirmations=0
                     return Snapshot(self.board.fen(),rect,self.black_bottom,
                                     'candidate_occupancy_mismatch',False,False)
@@ -552,9 +584,10 @@ class BoardTracker:
             if candidate==self.pending:self.confirmations+=1
             else:self.pending=candidate;self.confirmations=1
             if self.confirmations>=2:
-                candidate=self.board.copy(stack=False)
-                candidate.push(first);candidate.push(second)
-                if self._screen_conflicts(feat,candidate):
+                once=self.board.copy(stack=False);once.push(first)
+                candidate=once.copy(stack=False);candidate.push(second)
+                affected=self._affected(first)|self._affected(second,once)
+                if not self._candidate_visual_ok(feat,candidate,affected):
                     self.pending=None;self.confirmations=0
                     return Snapshot(self.board.fen(),rect,self.black_bottom,
                                     'candidate_occupancy_mismatch',False,False)

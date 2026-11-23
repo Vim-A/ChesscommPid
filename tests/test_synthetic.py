@@ -182,6 +182,9 @@ tracker.latest_features[blocker]=(.4,10.)
 move=tracker.board.legal_moves[0]
 assert not tracker.visually_allows(move)
 assert len(tracker._screen_conflicts(tracker.latest_features,tracker.board))==1
+tracker.noisy_squares={blocker}
+assert tracker.visually_allows(move)
+tracker.noisy_squares.clear()
 tracker.latest_features[blocker]=(0.,0.)
 assert tracker.visually_allows(move)
 assert tracker._screen_conflicts(tracker.latest_features,tracker.board)==[]
@@ -211,3 +214,29 @@ highlight_features = [
 highlight_features[highlight_tracker._screen_index(chess.square(4, 3))] = (0.12, 1.0)
 assert highlight_tracker.verify_observed_position(highlight_features)['verified']
 print('PASS empty-square highlight does not create occupancy conflict')
+
+noise_tracker=v.BoardTracker()
+noise_tracker.board=Board()
+noise_tracker.black_bottom=False
+noise_tracker.prototypes={0:(0.05,0.0),1:(0.4,10.0),-1:(0.4,-10.0)}
+move=noise_tracker.board.legal_moves[0]
+candidate=noise_tracker.board.copy(stack=False);candidate.push(move)
+candidate_features=[noise_tracker.prototypes[value]
+                    for value in v.color_map(candidate,False)]
+source=noise_tracker._screen_index(move.from_square)
+candidate_features[source]=noise_tracker.prototypes[1]
+assert noise_tracker._candidate_visual_ok(
+    candidate_features,candidate,noise_tracker._affected(move))
+noise_tracker.board=candidate
+assert noise_tracker.verify_observed_position(candidate_features)['verified']
+assert noise_tracker.verify_observed_position(candidate_features)['ignored_conflicts']
+print('PASS one-square move highlight noise does not reject legal candidate')
+
+bad_features=list(candidate_features)
+noise_tracker.noisy_squares.clear()
+for index in (0,1,2):
+    expected=v.color_map(candidate,False)[index]
+    bad_features[index]=noise_tracker.prototypes[0 if expected else 1]
+assert not noise_tracker._candidate_visual_ok(
+    bad_features,candidate,noise_tracker._affected(move))
+print('PASS unrelated multi-square mismatch still rejects candidate')

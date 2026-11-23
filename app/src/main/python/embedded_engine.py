@@ -145,6 +145,7 @@ def observe(jpeg: bytes, mode: str = "training", player_color: str = "") -> str:
                     'missingMoveCount': _tracker.missing_move_count,
                     'recoveryAttemptCount': _tracker.recovery_attempt_count,
                     'syncFailureReason': _tracker.sync_failure_reason,
+                    'visualNoiseSquares': sorted(_tracker.noisy_squares),
                 },
                 'blackBottom':snap.black_bottom,
                 'boardOrientation': 'BLACK_BOTTOM' if snap.black_bottom else 'WHITE_BOTTOM',
