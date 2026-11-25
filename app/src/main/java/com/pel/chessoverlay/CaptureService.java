@@ -203,14 +203,6 @@ public final class CaptureService extends Service {
                     .callAttr("observe",jpeg,backendMode,playerColor,frameTimestamp)
                     .toString();
             JSONObject obj=new JSONObject(result);
-            if(!obj.optBoolean("ok",false)) {
-                String error=obj.optString("error","unknown_error");
-                needsStableFrame=true;
-                sp.edit().putString("scanStatus", "error: "+error)
-                        .remove("best").remove("mid").remove("worst").apply();
-                ui.post(OverlayService::refresh);
-                return;
-            }
             String status=obj.optString("status","");
             if("frame_out_of_order".equals(status))skippedFrameCount++;
             JSONObject diagnostics=obj.optJSONObject("diagnostics");
@@ -230,19 +222,37 @@ public final class CaptureService extends Service {
                         .putString("playerColor", obj.optString("playerColor", sp.getString("playerColor", "")))
                         .apply();
             }
+            if(!obj.optBoolean("ok",false)) {
+                String error=obj.optString("error","unknown_error");
+                needsStableFrame=true;
+                sp.edit().putString("scanStatus",status+": "+error)
+                        .remove("best").remove("mid").remove("worst").apply();
+                ui.post(OverlayService::refresh);
+                return;
+            }
             if("frame_out_of_order".equals(status))return;
             String responsePlayerColor=obj.optString("playerColor","");
             String sideToMove=obj.optString("sideToMove","");
             boolean playerTurn=!responsePlayerColor.isEmpty()
                     && responsePlayerColor.equals(sideToMove);
+            String trackingState=diagnostics==null?"":diagnostics.optString("trackingState","");
             needsStableFrame=status.startsWith("confirming_")
+                    || status.startsWith("verifying_")
+                    || status.startsWith("ui_obscured_")
                     || "syncing_position".equals(status)
                     || "visual_position_mismatch".equals(status)
                     || "ambiguous_two_move_candidates".equals(status)
                     || status.endsWith("confirmation_timeout")
+                    || "UI_OBSCURED".equals(trackingState)
+                    || "VERIFYING_POSITION".equals(trackingState)
                     || "board_repositioned".equals(status);
             String warning=obj.optString("engine_warning","");
             if(!warning.isEmpty())status += " | engine: " + warning;
+            if((status.startsWith("ui_obscured_")||status.startsWith("verifying_"))
+                    && diagnostics!=null) {
+                String debug=diagnostics.optString("debugStatus","");
+                if(!debug.isEmpty())status += " | " + debug;
+            }
             SharedPreferences.Editor edit=sp.edit().putString("scanStatus",status)
                      .putString("playerColor",responsePlayerColor)
                      .putString("sideToMove",sideToMove)

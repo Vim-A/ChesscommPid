@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 import chess
-from PIL import Image
+from PIL import Image,ImageDraw
 
 
 PYTHON_DIR = Path(__file__).resolve().parents[1] / 'app' / 'src' / 'main' / 'python'
@@ -81,14 +81,6 @@ assert 'out_of_sync' not in resized.status
 print('PASS capture resize preserves the active board')
 
 
-partial=vision.BoardTracker()
-partial.board=chess.Board()
-partial.rect=(0,0,480)
-partial.latest_image_size=(480,480)
-partial.last_verified_fen=partial.board.fen()
-partial.reference_signature=[(0,)*147 for _ in range(64)]
-partial.visual_model_loaded=True
-partial.prototypes={0:(0.05,0.0),1:(0.4,10.0),-1:(0.4,-10.0)}
 checker=Image.new('RGB',(480,480))
 pixels=checker.load()
 for row in range(8):
@@ -99,16 +91,91 @@ for row in range(8):
                 pixels[x,y]=color
 
 
-def partial_map(_features, _signature):
-    partial.full_board_known_squares=40
-    return [None]*64
+def screen_piece_map(board, black_bottom=False):
+    result=[]
+    for index in range(64):
+        piece=board.piece_at(vision.sq_for_index(index,black_bottom))
+        result.append('.' if piece is None else piece.symbol())
+    return result
 
 
-partial._classify_full_board=partial_map
-partial_snap=partial.observe(checker)
-assert partial_snap.status=='ui_obscured_partial_board'
-assert partial.board.fen()==chess.Board().fen()
-print('PASS partial result overlay is treated as UI_OBSCURED')
+def recovery_tracker(black_bottom=False):
+    tracker=vision.BoardTracker()
+    tracker.board=chess.Board()
+    tracker.black_bottom=black_bottom
+    tracker.rect=(0,0,480)
+    tracker.latest_image_size=(480,480)
+    tracker.last_verified_fen=tracker.board.fen()
+    tracker.reference_signature=tracker._signature(checker,tracker.rect)
+    tracker.last_observed_signature=tracker.reference_signature
+    tracker.visual_model_loaded=True
+    tracker.prototypes={0:(0.05,0.0),1:(0.4,10.0),-1:(0.4,-10.0)}
+    observed=[chess.Board()]
+
+    def classify(_features, _signature):
+        tracker.full_board_known_squares=64
+        return screen_piece_map(observed[0],black_bottom)
+
+    tracker._classify_full_board=classify
+    tracker._set_state(vision.TRACKING,'test_initialized')
+    return tracker,observed
+
+
+volume_overlay=checker.copy()
+ImageDraw.Draw(volume_overlay).rectangle((408,55,479,425),fill=(91,76,52))
+
+for black_bottom in (False,True):
+    partial,observed=recovery_tracker(black_bottom)
+    blocked=partial.observe(volume_overlay,100)
+    assert blocked.status=='ui_obscured_partial_board_right',blocked
+    assert partial.detection_outcome=='BOARD_PARTIALLY_OCCLUDED'
+    assert partial.board_visibility_ratio<.94
+    first_clear=partial.observe(checker,500)
+    recovered=partial.observe(checker,900)
+    assert first_clear.status=='verifying_position_after_obstruction',first_clear
+    assert recovered.status=='tracking_recovered',recovered
+    assert partial.tracking_state==vision.TRACKING
+    assert partial.detection_outcome=='BOARD_VISIBLE'
+print('PASS volume overlay clears automatically in both orientations')
+
+
+highlighted=checker.copy()
+highlight_draw=ImageDraw.Draw(highlighted)
+highlight_draw.rectangle((240,180,299,239),fill=(190,205,70))
+highlight_draw.rectangle((240,240,299,299),fill=(215,225,90))
+ratio,obstructed,_confidence,_location=vision.board_visibility(
+    highlighted,(0,0,480))
+assert len(obstructed)<=2 and ratio>=.94
+print('PASS ordinary highlighted squares are not classified as an overlay')
+
+
+for line in (('e2e4',),('e2e4','d7d5','e4d5')):
+    recovering,observed=recovery_tracker(False)
+    recovering.observe(volume_overlay,100)
+    target=chess.Board()
+    for uci in line:target.push_uci(uci)
+    observed[0]=target
+    recovering.observe(checker,500)
+    pending=recovering.observe(checker,900)
+    synced=recovering.observe(checker,1300)
+    assert pending.status=='confirming_full_position',(line,pending)
+    assert synced.trusted and recovering.board.fen()==target.fen(),(line,synced)
+print('PASS unique one-move and multi-move recovery after obstruction')
+
+
+uncertain,observed=recovery_tracker(False)
+uncertain.observe(volume_overlay,100)
+ambiguous_target=chess.Board()
+for uci in ('e2e4','e7e5','g1f3'):
+    ambiguous_target.push_uci(uci)
+observed[0]=ambiguous_target
+uncertain.observe(checker,500)
+ambiguous_snap=uncertain.observe(checker,900)
+assert ambiguous_snap.status=='position_mismatch_recovering'
+assert uncertain.tracking_state==vision.RECOVERING
+assert uncertain.board.fen()==chess.Board().fen()
+assert uncertain.detection_outcome=='POSITION_MISMATCH'
+print('PASS ambiguous recovery preserves the last verified FEN')
 
 
 rematch=vision.BoardTracker()

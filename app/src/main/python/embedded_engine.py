@@ -79,14 +79,42 @@ def _tracking_diagnostics(frame_timestamp=0):
     history = (_tracker.final_move_history if _tracker.game_over_detected
                else [move.uci() for move in getattr(_tracker.board,'move_stack',())]
                if _tracker.board is not None else [])
+    last_unobstructed=getattr(_tracker,'last_unobstructed_timestamp',0)
+    elapsed=(max(0,int(frame_timestamp)-last_unobstructed)
+             if frame_timestamp and last_unobstructed else 0)
+    outcome=getattr(_tracker,'detection_outcome','BOARD_NOT_FOUND')
+    obstruction=getattr(_tracker,'obstruction_reason','')
+    ratio=getattr(_tracker,'board_visibility_ratio',0.)
+    obstructed=getattr(_tracker,'obstructed_square_count',64)
+    unknown=getattr(_tracker,'unknown_square_count',64)
+    debug=(f'{outcome}: {obstruction or "no obstruction"}; '
+           f'visible={ratio:.0%}, obstructed={obstructed}, unknown={unknown}')
     return {
         'trackingState': _tracker.tracking_state,
+        'detectionOutcome': outcome,
+        'obstructionReason': obstruction,
+        'boardVisibilityRatio': round(ratio,3),
+        'obstructedSquareCount': obstructed,
+        'unknownSquareCount': unknown,
+        'stableFrameCount': _tracker.consecutive_stable_frames,
         'lastVerifiedFEN': _tracker.last_verified_fen,
         'lastConfirmedMove': _tracker.last_confirmed_move,
         'moveHistoryLength': len(history),
         'verifiedMoveHistory': history,
         'consecutiveStableFrames': _tracker.consecutive_stable_frames,
         'frameTimestamp': int(frame_timestamp or 0),
+        'lastFrameTimestamp': int(frame_timestamp or 0),
+        'lastObservedBoardSignature': getattr(
+            _tracker,'last_observed_board_signature',''),
+        'boardGeometryConfidence': round(
+            getattr(_tracker,'board_geometry_confidence',0.),3),
+        'detectedOccluderLocation': getattr(
+            _tracker,'occluder_location',''),
+        'timeSinceLastUnobstructedMs': elapsed,
+        'lastStateTransition': getattr(_tracker,'last_state_transition',''),
+        'lastTransitionReason': getattr(
+            _tracker,'last_transition_reason',''),
+        'debugStatus': debug,
         'processedFrameCount': _tracker.frames,
         'skippedFrameCount': _out_of_order_frames,
         'twoMoveCandidatesCount': _tracker.two_move_candidates_count,
@@ -236,7 +264,7 @@ def observe(jpeg: bytes, mode: str = "training", player_color: str = "",
             raw = jpeg if isinstance(jpeg, bytes) else bytes((int(b) & 255) for b in jpeg)
             image_started = time.perf_counter()
             image = read_image(raw)
-            snap = _tracker.observe(image)
+            snap = _tracker.observe(image,timestamp)
             _persist_visual_model()
             if snap.status == "new_game":
                 _session_id = uuid.uuid4().hex
@@ -352,7 +380,16 @@ def observe(jpeg: bytes, mode: str = "training", player_color: str = "",
             result['timings']['total_ms'] = round((time.perf_counter() - started) * 1000, 2)
             return json.dumps(result, ensure_ascii=False)
         except Exception as e:
-            return json.dumps({'ok':False,'error': f'{type(e).__name__}: {str(e)[:180]}'})
+            diagnostics=_tracking_diagnostics(frame_timestamp)
+            diagnostics['detectionOutcome']='FRAME_CAPTURE_FAILED'
+            diagnostics['lastTransitionReason']='frame_decode_or_processing_failed'
+            return json.dumps({
+                'ok':False,
+                'status':'frame_capture_failed',
+                'error':f'{type(e).__name__}: {str(e)[:180]}',
+                'sessionId':_session_id,
+                'diagnostics':diagnostics,
+            },ensure_ascii=False)
 
 
 def reset() -> str:

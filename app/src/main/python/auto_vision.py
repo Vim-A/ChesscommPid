@@ -7,6 +7,7 @@ against legal moves. No screenshot is written to disk. This is not a trained vis
 from __future__ import annotations
 
 import io
+import hashlib
 import statistics
 from dataclasses import dataclass
 
@@ -18,6 +19,7 @@ TRACKING = 'TRACKING'
 CONFIRMING_MOVE = 'CONFIRMING_MOVE'
 RECOVERING = 'RECOVERING'
 UI_OBSCURED = 'UI_OBSCURED'
+VERIFYING_POSITION = 'VERIFYING_POSITION'
 GAME_FINISHED = 'GAME_FINISHED'
 WAITING_NEW_GAME = 'WAITING_NEW_GAME'
 
@@ -72,6 +74,44 @@ def checker_score(img, x, y, size):
             edge_n+=1
     return (good/64 + min(separation,150)/450
             - sum(within[:54])/(54*160) + .75*edge_total/edge_n)
+
+
+def board_visibility(img, rect):
+    x,y,size=rect
+    if x<0 or y<0 or x+size>img.width or y+size>img.height:
+        return 0.,list(range(64)),0.,'outside_frame'
+    rgb=img.convert('RGB');p=rgb.load();cell=size/8
+    samples=[]
+    for row in range(8):
+        for col in range(8):
+            colors=[]
+            for dx,dy in ((.10,.10),(.18,.10),(.10,.18),(.18,.18)):
+                colors.append(p[int(x+(col+dx)*cell),int(y+(row+dy)*cell)][:3])
+            samples.append(median_rgb(colors))
+    centers=[]
+    for parity in (0,1):
+        centers.append(median_rgb([
+            color for index,color in enumerate(samples)
+            if ((index//8)+(index%8))%2==parity
+        ]))
+    obstructed=[]
+    for index,color in enumerate(samples):
+        parity=((index//8)+(index%8))%2
+        if rgbdist(color,centers[parity])>52:
+            obstructed.append(index)
+    raw_geometry=checker_score(img,*rect)
+    confidence=max(0.,min(1.,(raw_geometry-.55)/.45))
+    if not obstructed:
+        location=''
+    else:
+        rows=[index//8 for index in obstructed]
+        cols=[index%8 for index in obstructed]
+        if min(cols)>=6:location='right'
+        elif max(cols)<=1:location='left'
+        elif min(rows)>=6:location='bottom'
+        elif max(rows)<=1:location='top'
+        else:location='center'
+    return (64-len(obstructed))/64,obstructed,confidence,location
 
 
 def locate_board(image):
@@ -220,6 +260,42 @@ class BoardTracker:
         self.ui_obstructed=False
         self.final_verified_fen=''
         self.final_move_history=[]
+        self.detection_outcome='BOARD_NOT_FOUND'
+        self.obstruction_reason=''
+        self.board_visibility_ratio=0.
+        self.obstructed_square_count=64
+        self.unknown_square_count=64
+        self.occluder_location=''
+        self.board_geometry_confidence=0.
+        self.last_unobstructed_timestamp=0
+        self.last_frame_timestamp=0
+        self.last_observed_board_signature=''
+        self.last_state_transition=''
+        self.last_transition_reason='initialized'
+
+    def _set_state(self, state, reason):
+        if self.tracking_state!=state:
+            self.last_state_transition=self.tracking_state+'->'+state
+        self.tracking_state=state
+        self.last_transition_reason=reason
+
+    @staticmethod
+    def _signature_digest(signature):
+        digest=hashlib.blake2s(digest_size=8)
+        for square in signature:
+            for value in square:
+                digest.update(int(value).to_bytes(2,'little',signed=True))
+        return digest.hexdigest()
+
+    def _set_visibility(self, img, rect):
+        ratio,obstructed,confidence,location=board_visibility(img,rect)
+        self.board_visibility_ratio=ratio
+        self.obstructed_square_count=len(obstructed)
+        self.board_geometry_confidence=confidence
+        self.occluder_location=location
+        partial=len(obstructed)>=4 and ratio<.94
+        if partial:self.unknown_square_count=len(obstructed)
+        return partial
 
     def _clear_confirmation(self):
         self.pending=None
@@ -231,7 +307,7 @@ class BoardTracker:
             self.confirmation_started_frame=self.frames
         if self.frames-self.confirmation_started_frame>=timeout_frames:
             self._clear_confirmation()
-            self.tracking_state=RECOVERING
+            self._set_state(RECOVERING,'move_confirmation_timeout')
             self.sync_failure_reason='move_confirmation_timeout'
             return -1
         if key==self.pending:
@@ -239,7 +315,7 @@ class BoardTracker:
         else:
             self.pending=key
             self.confirmations=1
-        self.tracking_state=CONFIRMING_MOVE
+        self._set_state(CONFIRMING_MOVE,'stable_move_confirmation')
         return self.confirmations
 
     def _update_stability(self, signature):
@@ -259,7 +335,7 @@ class BoardTracker:
         outcome_fn=getattr(self.board,'outcome',None)
         outcome=outcome_fn(claim_draw=False) if outcome_fn is not None else None
         if outcome is None:
-            self.tracking_state=TRACKING
+            self._set_state(TRACKING,'verified_legal_position')
             return normal_status
         termination=getattr(outcome,'termination',None)
         reason=getattr(termination,'name',str(termination or 'game_over')).lower()
@@ -268,7 +344,7 @@ class BoardTracker:
         self.termination_reason=reason
         self.final_verified_fen=self.board.fen()
         self.final_move_history=self._move_history()
-        self.tracking_state=GAME_FINISHED
+        self._set_state(GAME_FINISHED,'verified_'+reason)
         self.ui_obstructed=False
         self._clear_confirmation()
         return 'game_finished_'+reason
@@ -279,11 +355,12 @@ class BoardTracker:
         self.last_observed_signature=None
         self._clear_confirmation()
         if self.game_over_detected:
-            self.tracking_state=WAITING_NEW_GAME
+            self._set_state(WAITING_NEW_GAME,status)
             fen=self.final_verified_fen
         else:
-            self.tracking_state=UI_OBSCURED
+            self._set_state(UI_OBSCURED,status)
             fen=self.last_verified_fen or (self.board.fen() if self.board is not None else '')
+        self.obstruction_reason=status
         return Snapshot(fen,self.rect or (0,0,0),self.black_bottom,status,False,False)
 
     def export_visual_model(self):
@@ -351,6 +428,9 @@ class BoardTracker:
         if signature is not None:
             self._learn_piece_templates(signature)
             self.latest_piece_map=self._classify_full_board(feat,signature)
+            self.unknown_square_count=(64 if self.latest_piece_map is None else
+                                       sum(value is None
+                                           for value in self.latest_piece_map))
             _score,self.full_board_mismatch_squares=self._full_board_score(self.board)
             self.visual_model_loaded=len(self.piece_templates)==12
         self.last_verified_fen=self.board.fen()
@@ -363,7 +443,7 @@ class BoardTracker:
         self.ui_obstructed=False
         self.final_verified_fen=''
         self.final_move_history=[]
-        self.tracking_state=TRACKING
+        self._set_state(TRACKING,'board_initialized')
         self.generation+=1
         return True
 
@@ -693,7 +773,7 @@ class BoardTracker:
         transition=self._midgame_bootstrap_transition(piece_map)
         if transition is None:
             self._clear_confirmation()
-            self.tracking_state=RECOVERING
+            self._set_state(RECOVERING,'midgame_transition_not_unique')
             return Snapshot('',rect,self.black_bottom,
                             'midgame_waiting_for_next_move',False,False)
         orientation,candidate,moves=transition
@@ -874,41 +954,120 @@ class BoardTracker:
                     self.consecutive_stable_frames=1
                     return Snapshot(self.board.fen(),rect,self.black_bottom,
                                     'new_game',True,True)
-            self.tracking_state=WAITING_NEW_GAME
+            self._set_state(WAITING_NEW_GAME,'confirming_new_game')
             return Snapshot(self.final_verified_fen,rect,self.black_bottom,
                             'confirming_new_game',False,False)
         self.opening_confirmations=0
-        self.tracking_state=WAITING_NEW_GAME
-        self.ui_obstructed=(piece_map is None or self.full_board_known_squares<56)
-        status=('waiting_new_game_ui_obscured'
-                if self.ui_obstructed else 'waiting_new_game')
+        self.ui_obstructed=False
+        status='waiting_new_game'
+        self._set_state(WAITING_NEW_GAME,status)
         return Snapshot(self.final_verified_fen,rect,self.black_bottom,
                         status,False,False)
 
-    def observe(self, img):
+    def _verify_after_obstruction(self, feat, signature, rect):
+        self.ui_obstructed=False
+        self.obstruction_reason=''
+        self._set_state(VERIFYING_POSITION,'fresh_board_visible')
+        if self.consecutive_stable_frames<2:
+            self.detection_outcome='FRAME_UNSTABLE'
+            return Snapshot(self.last_verified_fen,rect,self.black_bottom,
+                            'verifying_position_after_obstruction',False,False)
+        full_known=(self.latest_piece_map is not None and
+                    self.full_board_known_squares>=48)
+        if full_known and self._full_board_score(self.board)[0]==0:
+            self.reference_signature=signature
+            self._clear_confirmation()
+            self.recovery_window_frames=0
+            self.recovery_paused_signature=None
+            self.sync_failure_reason=''
+            self.detection_outcome='BOARD_VISIBLE'
+            self._set_state(TRACKING,'last_verified_position_visible')
+            return Snapshot(self.board.fen(),rect,self.black_bottom,
+                            'tracking_recovered',False,True)
+        occupancy=self._screen_occupancy(feat)
+        occupancy_known=sum(value is not None for value in occupancy)
+        if (not full_known and occupancy_known>=48 and
+                not self._screen_conflicts(feat,self.board)):
+            self.reference_signature=signature
+            self._clear_confirmation()
+            self.detection_outcome='BOARD_VISIBLE'
+            self._set_state(TRACKING,'last_verified_occupancy_visible')
+            return Snapshot(self.board.fen(),rect,self.black_bottom,
+                            'tracking_recovered',False,True)
+        self.detection_outcome='POSITION_MISMATCH'
+        self._set_state(RECOVERING,'visible_position_differs_from_verified_fen')
+        moves=self._find_full_board_recovery(max_plies=4) if full_known else None
+        recovery=self._confirm_full_board_recovery(moves,signature)
+        if recovery is not None:
+            status,confirmed=recovery
+            if confirmed:
+                self.detection_outcome='BOARD_VISIBLE'
+            return Snapshot(self.board.fen(),rect,self.black_bottom,
+                            status,confirmed,confirmed)
+        reason=(self.sync_failure_reason or
+                'insufficient_unique_position_evidence')
+        self.sync_failure_reason=reason
+        return Snapshot(self.last_verified_fen,rect,self.black_bottom,
+                        'position_mismatch_recovering',False,False)
+
+    def observe(self, img, frame_timestamp=0):
         self.frames+=1
+        self.last_frame_timestamp=int(frame_timestamp or 0)
         self.latest_features=None
+        recovering_from_obstruction=self.tracking_state in (
+            UI_OBSCURED,VERIFYING_POSITION)
         if img.mode != 'RGB': img=img.convert('RGB')
         size_changed=(self.latest_image_size is not None and
                       self.latest_image_size!=img.size)
         self.latest_image_size=img.size
         if size_changed and self.board is not None:
             self.rect=None
+            self.detection_outcome='FRAME_UNSTABLE'
+            self.board_visibility_ratio=0.
+            self.obstructed_square_count=64
+            self.unknown_square_count=64
+            self.board_geometry_confidence=0.
             return self._obscured_snapshot('ui_obscured_capture_resized')
         rect=self.rect
-        if rect is not None and (checker_score(img,*rect) < .70):
-            rect=locate_board(img)
+        measured_rect=None
+        if rect is not None:
+            partial=self._set_visibility(img,rect)
+            measured_rect=rect
+            if partial:
+                self.detection_outcome='BOARD_PARTIALLY_OCCLUDED'
+                location=self.occluder_location or 'unknown'
+                return self._obscured_snapshot(
+                    'ui_obscured_partial_board_'+location)
+            if checker_score(img,*rect)<.70:
+                rect=locate_board(img)
         if rect is None: rect=locate_board(img)
         if rect is None:
+            self.detection_outcome='BOARD_NOT_FOUND'
+            self.board_visibility_ratio=0.
+            self.obstructed_square_count=64
+            self.unknown_square_count=64
+            self.board_geometry_confidence=0.
+            self.occluder_location=''
             if self.board is not None:
                 status=('waiting_new_game_ui_obscured' if self.game_over_detected
                         else 'ui_obscured_board_not_visible')
                 return self._obscured_snapshot(status)
-            self.tracking_state=WAITING_NEW_GAME
+            self._set_state(WAITING_NEW_GAME,'board_not_found')
             return Snapshot('',(0,0,0),False,'board_not_found',False,False)
+        if measured_rect!=rect:
+            partial=self._set_visibility(img,rect)
+            if partial:
+                self.detection_outcome='BOARD_PARTIALLY_OCCLUDED'
+                location=self.occluder_location or 'unknown'
+                return self._obscured_snapshot(
+                    'ui_obscured_partial_board_'+location)
+        self.detection_outcome='BOARD_VISIBLE'
+        self.obstruction_reason=''
+        self.last_unobstructed_timestamp=(self.last_frame_timestamp or self.frames)
         feat=features(img,rect)
         self.latest_features=feat
         frame_signature=self._signature(img,rect)
+        self.last_observed_board_signature=self._signature_digest(frame_signature)
         self._update_stability(frame_signature)
         if self.board is None:
             if self.bootstrap_candidates:
@@ -920,10 +1079,10 @@ class BoardTracker:
                                 'tracking_started',True,True)
             if saved_model is not None:self.import_visual_model(saved_model)
             if self._start_midgame_bootstrap(feat,frame_signature,rect):
-                self.tracking_state=RECOVERING
+                self._set_state(RECOVERING,'midgame_position_needs_turn_confirmation')
                 return Snapshot('',rect,self.black_bottom,
                                 'midgame_board_detected_waiting_for_move',False,False)
-            self.tracking_state=WAITING_NEW_GAME
+            self._set_state(WAITING_NEW_GAME,'position_not_initialized')
             return Snapshot('',rect,False,'need_start_position_or_saved_theme',False,False)
 
         if self.noisy_squares:
@@ -932,6 +1091,9 @@ class BoardTracker:
 
         new_signature=frame_signature
         self.latest_piece_map=self._classify_full_board(feat,new_signature)
+        self.unknown_square_count=(64 if self.latest_piece_map is None else
+                                   sum(value is None
+                                       for value in self.latest_piece_map))
         _full_score,self.full_board_mismatch_squares=self._full_board_score(self.board)
         opening_orientation=self._opening_orientation(feat,self.latest_piece_map)
 
@@ -947,23 +1109,29 @@ class BoardTracker:
                     self.reference_signature=new_signature
                     return Snapshot(self.board.fen(),rect,self.black_bottom,
                                     'new_game',True,True)
-            self.tracking_state=RECOVERING
+            self._set_state(RECOVERING,'confirming_new_game')
             return Snapshot(self.last_verified_fen,rect,self.black_bottom,
                             'confirming_new_game',False,False)
         self.opening_confirmations=0
 
-        if (self.visual_model_loaded and
-                self.full_board_known_squares<56):
-            return self._obscured_snapshot('ui_obscured_partial_board')
+        if recovering_from_obstruction:
+            if self.rect!=rect:self.rect=rect
+            return self._verify_after_obstruction(
+                feat,new_signature,rect)
+
         if (_full_score>12 and self.latest_piece_map is not None and
                 not self._piece_map_is_legal_placement(self.latest_piece_map)):
-            return self._obscured_snapshot('ui_obscured_invalid_board_image')
+            self.detection_outcome='POSITION_MISMATCH'
+            self.sync_failure_reason='visible_piece_map_is_not_legal'
+            self._set_state(RECOVERING,'visible_piece_map_is_not_legal')
+            return Snapshot(self.last_verified_fen,rect,self.black_bottom,
+                            'position_mismatch_invalid_board',False,False)
 
         if self.rect!=rect:
             self.rect=rect
             self.reference_signature=frame_signature
             self._clear_confirmation()
-            self.tracking_state=RECOVERING
+            self._set_state(RECOVERING,'board_bounds_changed')
             self.ui_obstructed=False
             return Snapshot(self.board.fen(),rect,self.black_bottom,
                             'board_repositioned',False,False)
@@ -971,7 +1139,8 @@ class BoardTracker:
         self.ui_obstructed=False
         if (self.recovery_paused_signature is not None and
                 max(self._diff(self.recovery_paused_signature,new_signature),default=0.)<2.5):
-            self.tracking_state=RECOVERING
+            self.detection_outcome='POSITION_MISMATCH'
+            self._set_state(RECOVERING,'same_unresolved_position')
             return Snapshot(self.last_verified_fen,rect,self.black_bottom,
                             'recovery_unresolved',False,False)
         if self.recovery_paused_signature is not None:
@@ -994,7 +1163,8 @@ class BoardTracker:
                 self._clear_confirmation()
                 self.out_of_sync+=1
                 self.recovery_window_frames+=1
-                self.tracking_state=RECOVERING
+                self.detection_outcome='POSITION_MISMATCH'
+                self._set_state(RECOVERING,'stable_board_mismatch')
                 self.sync_failure_reason=(self.sync_failure_reason or
                                           'stable_board_mismatch')
                 if self.recovery_window_frames>=8:
@@ -1008,7 +1178,8 @@ class BoardTracker:
             self.recovery_window_frames=0
             self.recovery_paused_signature=None
             self.sync_failure_reason=''
-            self.tracking_state=TRACKING
+            self.detection_outcome='BOARD_VISIBLE'
+            self._set_state(TRACKING,'verified_board_stable')
             return Snapshot(self.board.fen(),rect,self.black_bottom,'tracking',False,True)
 
         if isinstance(self.pending,str) and self.pending.startswith('full|'):
@@ -1043,7 +1214,8 @@ class BoardTracker:
                         return Snapshot(self.board.fen(),rect,self.black_bottom,
                                         status,confirmed,confirmed)
                     self._clear_confirmation()
-                    self.tracking_state=RECOVERING
+                    self.detection_outcome='POSITION_MISMATCH'
+                    self._set_state(RECOVERING,'candidate_occupancy_mismatch')
                     return Snapshot(self.board.fen(),rect,self.black_bottom,
                                     'candidate_occupancy_mismatch',False,False)
                 self.board.push(winner[1])
@@ -1059,7 +1231,7 @@ class BoardTracker:
             return Snapshot(self.board.fen(),rect,self.black_bottom,'confirming_move',False,False)
 
         full_board_authoritative=(self.latest_piece_map is not None and
-                                  self.full_board_known_squares>=56)
+                                  self.full_board_known_squares>=48)
         if full_board_authoritative:
             moves=self._find_full_board_recovery(max_plies=2)
             recovery=self._confirm_full_board_recovery(moves,new_signature)
@@ -1069,7 +1241,8 @@ class BoardTracker:
                                 status,confirmed,confirmed)
             if self.two_move_candidates_count>1:
                 self._clear_confirmation()
-                self.tracking_state=RECOVERING
+                self.detection_outcome='POSITION_MISMATCH'
+                self._set_state(RECOVERING,'ambiguous_two_move_candidates')
                 self.sync_failure_reason='ambiguous_two_move_candidates'
                 return Snapshot(self.last_verified_fen,rect,self.black_bottom,
                                 'ambiguous_two_move_candidates',False,False)
@@ -1104,7 +1277,8 @@ class BoardTracker:
                         return Snapshot(self.board.fen(),rect,self.black_bottom,
                                         status,confirmed,confirmed)
                     self._clear_confirmation()
-                    self.tracking_state=RECOVERING
+                    self.detection_outcome='POSITION_MISMATCH'
+                    self._set_state(RECOVERING,'candidate_occupancy_mismatch')
                     return Snapshot(self.board.fen(),rect,self.black_bottom,
                                     'candidate_occupancy_mismatch',False,False)
                 self.board.push(first);self.board.push(second)
@@ -1133,7 +1307,8 @@ class BoardTracker:
         self.recovery_attempt_count += 1
         self.sync_failure_reason = 'incomplete_or_ambiguous_move_history'
         self.recovery_window_frames+=1
-        self.tracking_state=RECOVERING
+        self.detection_outcome='POSITION_MISMATCH'
+        self._set_state(RECOVERING,'incomplete_or_ambiguous_move_history')
         if self.recovery_window_frames>=8:
             self.recovery_paused_signature=new_signature
             return Snapshot(self.last_verified_fen,rect,self.black_bottom,

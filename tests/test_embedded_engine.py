@@ -146,6 +146,19 @@ def render_full_board(board,black_bottom=False):
     return image
 
 
+for black_bottom in (False,True):
+    visible=render_full_board(chess.Board(),black_bottom)
+    ratio,obstructed,_confidence,_location=vision.board_visibility(
+        visible,(0,315,480))
+    assert ratio>=.94 and len(obstructed)<4,(black_bottom,ratio,obstructed)
+    covered=visible.copy()
+    ImageDraw.Draw(covered).rectangle((408,370,479,740),fill=(91,76,52))
+    ratio,obstructed,_confidence,location=vision.board_visibility(
+        covered,(0,315,480))
+    assert ratio<.94 and len(obstructed)>=4 and location=='right'
+print('PASS board geometry separates piece sprites from a right-side overlay')
+
+
 tracker=vision.BoardTracker()
 tracker.observe(render_full_board(chess.Board()))
 assert len(tracker.piece_templates)==12
@@ -196,7 +209,7 @@ class FakeTracker:
         self.final_move_history = []
         self.snapshot = FakeSnapshot()
 
-    def observe(self, _image):
+    def observe(self, _image, _timestamp=0):
         self.frames += 1
         self.black_bottom = self.snapshot.black_bottom
         return self.snapshot
@@ -281,3 +294,13 @@ new_game=json.loads(engine.observe(b'frame','training','',203))
 assert new_game['sessionId']!=old_session
 assert new_game['status']=='waiting_for_opening'
 print('PASS confirmed new game rotates the session id')
+
+
+original_read_image=engine.read_image
+engine.read_image=lambda _raw: (_ for _ in ()).throw(ValueError('bad capture'))
+failed=json.loads(engine.observe(b'bad frame','training','',204))
+engine.read_image=original_read_image
+assert not failed['ok']
+assert failed['status']=='frame_capture_failed'
+assert failed['diagnostics']['detectionOutcome']=='FRAME_CAPTURE_FAILED'
+print('PASS capture failure has a distinct diagnostic outcome')
