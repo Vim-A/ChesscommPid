@@ -56,6 +56,7 @@ for black_bottom in (False,True):
               for value in vision.color_map(target,black_bottom)]
     signature=full_signature(target,black_bottom)
     tracker.latest_piece_map=tracker._classify_full_board(features,signature)
+    tracker.consecutive_stable_frames=2
     assert tracker._full_board_score(target)[0]==0
     recovery=tracker._find_full_board_recovery(max_plies=3)
     assert recovery is not None and len(recovery)==3
@@ -105,6 +106,7 @@ for black_bottom in (False,True):
     next_features=[fresh.prototypes[value]
                    for value in vision.color_map(midgame,black_bottom)]
     next_signature=full_signature(midgame,black_bottom)
+    fresh.consecutive_stable_frames=2
     pending=fresh._observe_midgame_bootstrap(
         next_features,next_signature,(0,0,480))
     synced=fresh._observe_midgame_bootstrap(
@@ -160,7 +162,9 @@ print('PASS board geometry separates piece sprites from a right-side overlay')
 
 
 tracker=vision.BoardTracker()
-tracker.observe(render_full_board(chess.Board()))
+initial=render_full_board(chess.Board())
+assert tracker.observe(initial).status=='confirming_tracking_initialization'
+tracker.observe(initial)
 assert len(tracker.piece_templates)==12
 target=chess.Board()
 for uci in ('e2e4','d7d5','e4d5'):target.push_uci(uci)
@@ -171,6 +175,42 @@ snapshots.extend(tracker.observe(render_full_board(target)) for _ in range(3))
 assert any(snap.status=='confirming_full_position' for snap in snapshots),snapshots
 assert snapshots[-1].trusted and tracker.board.board_fen()==target.board_fen(),snapshots
 print('PASS screenshot templates recover a complete board after three missed plies')
+
+
+for black_bottom in (False,True):
+    line_tracker=vision.BoardTracker()
+    line_board=chess.Board()
+    initial=render_full_board(line_board,black_bottom)
+    waiting=line_tracker.observe(initial,100)
+    started=line_tracker.observe(initial,500)
+    assert waiting.status=='confirming_tracking_initialization',waiting
+    assert started.trusted and line_tracker.black_bottom==black_bottom,started
+    for index,uci in enumerate(('e2e3','d7d5','d2d4'),1):
+        line_board.push_uci(uci)
+        frame=render_full_board(line_board,black_bottom)
+        pending=line_tracker.observe(frame,500+index*800-400)
+        confirmed=line_tracker.observe(frame,500+index*800)
+        assert pending.status.startswith('confirming_'),(black_bottom,uci,pending)
+        assert confirmed.trusted,(black_bottom,uci,confirmed)
+        assert line_tracker.board.fen()==line_board.fen(),(black_bottom,uci,confirmed)
+    assert line_tracker.last_confirmed_move=='d2d4'
+    assert line_tracker.tracking_state==vision.TRACKING
+print('PASS 1.e3 d5 2.d4 exits confirmation in both orientations')
+
+
+preview_tracker=vision.BoardTracker()
+preview_board=chess.Board()
+preview=render_full_board(preview_board)
+preview_tracker.observe(preview,100)
+preview_tracker.observe(preview,500)
+ImageDraw.Draw(preview).rectangle((8,825,110,1015),fill=(52,52,52))
+ratio,obstructed,_confidence,_location=vision.board_visibility(
+    preview,(0,315,480))
+assert ratio>=.94 and len(obstructed)<4,(ratio,obstructed)
+preserved=preview_tracker.observe(preview,900)
+assert preserved.trusted and preserved.status=='tracking',preserved
+assert preview_tracker.board.fen()==chess.Board().fen()
+print('PASS screenshot preview outside the board preserves tracking')
 
 
 class FakeSnapshot:
@@ -266,6 +306,10 @@ online=json.loads(engine.observe(b'frame','online','',201))
 engine._analyze=original_analyze
 assert online['status']=='tracking_online'
 assert online['moves']==[]
+for field in ('trackingState','stableFrameCount','lastVerifiedFEN',
+              'pendingMove','lastConfirmedMove','confirmationFailureReason',
+              'sessionId','timeInCurrentStateMs'):
+    assert field in online['diagnostics'],field
 print('PASS ONLINE tracks the board without live engine recommendations')
 
 

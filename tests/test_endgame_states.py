@@ -236,6 +236,48 @@ assert bounded.sync_failure_reason=='move_confirmation_timeout'
 print('PASS changing animation candidates cannot confirm indefinitely')
 
 
+animation=vision.BoardTracker()
+for frame in range(1,4):
+    animation.frames=frame
+    animation.consecutive_stable_frames=1
+    assert animation._confirm_key('d2d4')==1
+animation.frames=4
+animation.consecutive_stable_frames=2
+assert animation._confirm_key('d2d4')==2
+assert animation.tracking_state==vision.CONFIRMING_MOVE
+print('PASS slow animation waits for a repeated stable frame')
+
+
+timeout_recovery,observed=recovery_tracker(False)
+timeout_recovery.consecutive_stable_frames=2
+timeout_recovery.latest_piece_map=screen_piece_map(timeout_recovery.board)
+timeout_recovery.full_board_known_squares=64
+same=timeout_recovery._recover_confirmation_timeout(
+    features_for(timeout_recovery,timeout_recovery.board),
+    timeout_recovery.reference_signature,timeout_recovery.rect,
+    'move_confirmation_timeout')
+assert same.status=='tracking_after_confirmation_timeout',same
+assert same.trusted and timeout_recovery.tracking_state==vision.TRACKING
+
+ambiguous_timeout,observed=recovery_tracker(False)
+ambiguous_position=chess.Board()
+for uci in ('e2e4','e7e5','g1f3'):
+    ambiguous_position.push_uci(uci)
+ambiguous_timeout.latest_piece_map=screen_piece_map(ambiguous_position)
+ambiguous_timeout.full_board_known_squares=64
+ambiguous_timeout.consecutive_stable_frames=2
+unchanged=ambiguous_timeout.board.fen()
+failed=ambiguous_timeout._recover_confirmation_timeout(
+    features_for(ambiguous_timeout,ambiguous_position),
+    signature(ambiguous_position),ambiguous_timeout.rect,
+    'move_confirmation_timeout')
+assert failed.status=='recovering_after_confirmation_timeout',failed
+assert ambiguous_timeout.board.fen()==unchanged
+assert ambiguous_timeout.tracking_state==vision.RECOVERING
+assert ambiguous_timeout.confirmation_failure_reason=='ambiguous_legal_recovery'
+print('PASS confirmation timeout rechecks stable evidence without forcing a move')
+
+
 edge_cases=(
     ('double check','4k3/8/8/8/8/8/4B3/K3R3 w - - 0 1','e2b5'),
     ('queen capture','6k1/8/8/8/3q4/8/3Q4/6K1 w - - 0 1','d2d4'),

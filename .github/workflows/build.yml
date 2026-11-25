@@ -59,6 +59,7 @@ jobs:
             app/src/main/python/move_prediction.py
           python tests/test_synthetic.py
           python tests/test_embedded_engine.py
+          python tests/test_endgame_states.py
           python tests/test_move_prediction.py
 
       - name: Compile Stockfish ARM64

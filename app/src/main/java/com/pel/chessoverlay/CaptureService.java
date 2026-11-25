@@ -59,15 +59,27 @@ public final class CaptureService extends Service {
     private long lastFrameTimestamp;
     private byte[] lastFrame;
     private volatile boolean needsStableFrame;
+    private volatile boolean mediaProjectionActive;
+    private volatile boolean preserveStopStatus;
+    private int consecutiveCaptureFailures;
 
     @Override public void onCreate() {
         super.onCreate();
         sp=getSharedPreferences("training",MODE_PRIVATE);
+        sp.edit().putBoolean("captureServiceActive",true)
+                .putBoolean("mediaProjectionActive",false)
+                .putString("scanStatus","capture_service_starting").apply();
     }
     @Override public int onStartCommand(Intent intent,int flags,int id) {
         if (intent!=null && ACTION_STOP.equals(intent.getAction())) {stopSelf();return START_NOT_STICKY;}
         if(projection!=null)return START_NOT_STICKY;
-        if (intent==null || !intent.hasExtra(EXTRA_DATA)) {stopSelf();return START_NOT_STICKY;}
+        if (intent==null || !intent.hasExtra(EXTRA_DATA)) {
+            preserveStopStatus=true;
+            sp.edit().putString("scanStatus","capture_start_missing_permission")
+                    .putBoolean("mediaProjectionActive",false).apply();
+            OverlayService.refresh();
+            stopSelf();return START_NOT_STICKY;
+        }
         NotificationManager nm=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
         nm.createNotificationChannel(new NotificationChannel("autoscan","Chess Auto Scan",NotificationManager.IMPORTANCE_LOW));
         Intent stop=new Intent(this,CaptureService.class).setAction(ACTION_STOP);
@@ -85,9 +97,21 @@ public final class CaptureService extends Service {
         if (Build.VERSION.SDK_INT>=33)
             data=intent.getParcelableExtra(EXTRA_DATA,Intent.class);
         else data=intent.getParcelableExtra(EXTRA_DATA);
-        if(data==null){stopSelf();return START_NOT_STICKY;}
+        if(data==null){
+            preserveStopStatus=true;
+            sp.edit().putString("scanStatus","capture_start_missing_permission")
+                    .putBoolean("mediaProjectionActive",false).apply();
+            OverlayService.refresh();
+            stopSelf();return START_NOT_STICKY;
+        }
         projection=manager.getMediaProjection(intent.getIntExtra(EXTRA_RESULT,0),data);
-        if(projection==null){stopSelf();return START_NOT_STICKY;}
+        if(projection==null){
+            preserveStopStatus=true;
+            sp.edit().putString("scanStatus","capture_start_failed")
+                    .putBoolean("mediaProjectionActive",false).apply();
+            OverlayService.refresh();
+            stopSelf();return START_NOT_STICKY;
+        }
         sp.edit().remove("playerColor").remove("best").remove("mid").remove("worst")
                 .remove("fen").remove("analysisId").remove("pvText")
                 .remove("finalVerifiedFEN").remove("gameResult")
@@ -98,15 +122,44 @@ public final class CaptureService extends Service {
         ((WindowManager)getSystemService(WINDOW_SERVICE)).getDefaultDisplay().getRealMetrics(metrics);
         width=metrics.widthPixels;height=metrics.heightPixels;density=metrics.densityDpi;
         projection.registerCallback(new MediaProjection.Callback() {
-            @Override public void onStop(){ui.post(()->stopSelf());}
+            @Override public void onStop(){
+                if(stopped)return;
+                preserveStopStatus=true;
+                mediaProjectionActive=false;
+                sp.edit().putBoolean("mediaProjectionActive",false)
+                        .putString("scanStatus","capture_interrupted_projection_stopped")
+                        .remove("best").remove("mid").remove("worst").apply();
+                Log.w("ChessAutoScan","MediaProjection stopped unexpectedly");
+                ui.post(()->{OverlayService.refresh();stopSelf();});
+            }
             @Override public void onCapturedContentResize(int w,int h) {
                 if (Build.VERSION.SDK_INT >= 34 && w>0 && h>0)
                     ui.post(()->resize(w,h));
             }
         },captureHandler);
-        reader=ImageReader.newInstance(width,height,PixelFormat.RGBA_8888,2);
-        display=projection.createVirtualDisplay("ChessTrainingFullScreen",width,height,density,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,reader.getSurface(),null,captureHandler);
+        try {
+            reader=ImageReader.newInstance(width,height,PixelFormat.RGBA_8888,2);
+            display=projection.createVirtualDisplay("ChessTrainingFullScreen",width,height,density,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,reader.getSurface(),null,captureHandler);
+        } catch(Exception error) {
+            preserveStopStatus=true;
+            sp.edit().putString("scanStatus","capture_start_failed: "+error.getClass().getSimpleName())
+                    .putBoolean("mediaProjectionActive",false).apply();
+            Log.e("ChessAutoScan","Virtual display creation failed",error);
+            OverlayService.refresh();
+            stopSelf();return START_NOT_STICKY;
+        }
+        if(display==null) {
+            preserveStopStatus=true;
+            sp.edit().putString("scanStatus","capture_start_failed: no_virtual_display")
+                    .putBoolean("mediaProjectionActive",false).apply();
+            OverlayService.refresh();
+            stopSelf();return START_NOT_STICKY;
+        }
+        mediaProjectionActive=true;
+        sp.edit().putBoolean("captureServiceActive",true)
+                .putBoolean("mediaProjectionActive",true)
+                .putString("scanStatus","capture_active_waiting_for_board").apply();
         ui.postDelayed(loop,400);
         return START_NOT_STICKY;
     }
@@ -131,6 +184,7 @@ public final class CaptureService extends Service {
                         if(r!=null) {
                             Image image=r.acquireLatestImage();
                             if(image!=null) {
+                                consecutiveCaptureFailures=0;
                                 try {
                                     if (busy.compareAndSet(false,true)) {
                                         Bitmap shot=toBitmap(image);
@@ -159,9 +213,26 @@ public final class CaptureService extends Service {
                                                  (double)oh/newH,frameTimestamp));
                                     }
                                 } finally {image.close();}
+                            } else {
+                                consecutiveCaptureFailures++;
+                                if(consecutiveCaptureFailures>=3) {
+                                    needsStableFrame=true;
+                                    sp.edit().putString("scanStatus","capture_waiting_for_frame")
+                                            .remove("best").remove("mid").remove("worst").apply();
+                                    ui.post(OverlayService::refresh);
+                                }
                             }
                         }
-                    } catch(Exception e) {busy.set(false);}
+                    } catch(Exception e) {
+                        busy.set(false);
+                        needsStableFrame=true;
+                        consecutiveCaptureFailures++;
+                        String reason="frame_capture_failed: "+e.getClass().getSimpleName();
+                        sp.edit().putString("scanStatus",reason)
+                                .remove("best").remove("mid").remove("worst").apply();
+                        Log.e("ChessAutoScan",reason,e);
+                        ui.post(OverlayService::refresh);
+                    }
                     finally {OverlayService.setScanHidden(false);}
                 },50);
             }
@@ -211,8 +282,11 @@ public final class CaptureService extends Service {
                 diagnostics.put("processedFrameCount",processedFrameCount);
                 diagnostics.put("skippedFrameCount",skippedFrameCount);
                 diagnostics.put("frameTimestamp",frameTimestamp);
+                diagnostics.put("latestFrameTimestamp",lastFrameTimestamp);
                 diagnostics.put("sessionId",obj.optString("sessionId",""));
                 diagnostics.put("gameMode",activeMode);
+                diagnostics.put("captureServiceActive",!stopped);
+                diagnostics.put("mediaProjectionActive",mediaProjectionActive);
                 Log.i("ChessAutoScan",diagnostics.toString());
                 sp.edit().putString("trackingDiagnostics", diagnostics.toString())
                         .putLong("capturedFrameCount", capturedFrameCount)
@@ -347,6 +421,13 @@ public final class CaptureService extends Service {
     @Override public void onDestroy() {
         stopped=true;ui.removeCallbacks(loop);
         OverlayService.setScanHidden(false);
+        mediaProjectionActive=false;
+        SharedPreferences.Editor lifecycle=sp.edit()
+                .putBoolean("captureServiceActive",false)
+                .putBoolean("mediaProjectionActive",false);
+        if(!preserveStopStatus && projection!=null)
+            lifecycle.putString("scanStatus","capture_service_stopped");
+        lifecycle.apply();
         if(display!=null){display.release();display=null;}
         if(reader!=null){reader.close();reader=null;}
         if(projection!=null){projection.stop();projection=null;}
@@ -358,6 +439,7 @@ public final class CaptureService extends Service {
             } catch (Exception ignored) {
             }
         }
+        OverlayService.refresh();
         super.onDestroy();
     }
     @Override public IBinder onBind(Intent intent){return null;}

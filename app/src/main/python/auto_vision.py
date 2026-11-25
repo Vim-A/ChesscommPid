@@ -15,6 +15,7 @@ from PIL import Image
 import chess
 
 SAMPLE_WIDTH = 360
+CONFIRMATION_TIMEOUT_FRAMES = 6
 TRACKING = 'TRACKING'
 CONFIRMING_MOVE = 'CONFIRMING_MOVE'
 RECOVERING = 'RECOVERING'
@@ -272,10 +273,20 @@ class BoardTracker:
         self.last_observed_board_signature=''
         self.last_state_transition=''
         self.last_transition_reason='initialized'
+        self.state_entered_timestamp=0
+        self.state_transition_count=0
+        self.confirmation_failure_reason=''
+        self.confirmation_timeout_frames=CONFIRMATION_TIMEOUT_FRAMES
 
     def _set_state(self, state, reason):
         if self.tracking_state!=state:
             self.last_state_transition=self.tracking_state+'->'+state
+            self.state_entered_timestamp=(self.last_frame_timestamp or
+                                          self.frames*400)
+            self.state_transition_count+=1
+        elif not self.state_entered_timestamp:
+            self.state_entered_timestamp=(self.last_frame_timestamp or
+                                          self.frames*400)
         self.tracking_state=state
         self.last_transition_reason=reason
 
@@ -301,20 +312,34 @@ class BoardTracker:
         self.pending=None
         self.confirmations=0
         self.confirmation_started_frame=0
+        self.confirmation_failure_reason=''
 
-    def _confirm_key(self, key, timeout_frames=6):
+    def _confirm_key(self, key, timeout_frames=None):
+        timeout_frames=(self.confirmation_timeout_frames
+                        if timeout_frames is None else timeout_frames)
         if not self.confirmation_started_frame:
             self.confirmation_started_frame=self.frames
         if self.frames-self.confirmation_started_frame>=timeout_frames:
             self._clear_confirmation()
             self._set_state(RECOVERING,'move_confirmation_timeout')
             self.sync_failure_reason='move_confirmation_timeout'
+            self.confirmation_failure_reason='confirmation_timeout'
             return -1
+        if self.consecutive_stable_frames<2:
+            self.pending=key
+            self.confirmations=1
+            self.confirmation_failure_reason='waiting_for_stable_frame'
+            self._set_state(CONFIRMING_MOVE,'waiting_for_stable_frame')
+            return self.confirmations
+        self.confirmation_failure_reason=''
         if key==self.pending:
             self.confirmations+=1
         else:
             self.pending=key
             self.confirmations=1
+            self.confirmation_failure_reason='pending_candidate_changed'
+        if self.confirmations<2 and not self.confirmation_failure_reason:
+            self.confirmation_failure_reason='waiting_for_second_confirmation'
         self._set_state(CONFIRMING_MOVE,'stable_move_confirmation')
         return self.confirmations
 
@@ -679,15 +704,7 @@ class BoardTracker:
                 break
         return None
 
-    def _confirm_full_board_recovery(self, moves, signature):
-        if not moves:
-            return None
-        key='full|'+'|'.join(move.uci() for move in moves)
-        confirmation=self._confirm_key(key)
-        if confirmation<0:
-            return 'recovery_confirmation_timeout',False
-        if confirmation<2:
-            return 'confirming_full_position',False
+    def _commit_full_board_recovery(self, moves, signature):
         for move in moves:
             self.board.push(move)
         _score,self.full_board_mismatch_squares=self._full_board_score(self.board)
@@ -704,6 +721,58 @@ class BoardTracker:
         self.noisy_squares.clear()
         status='moves_screen_resync_'+'_'.join(move.uci() for move in moves)
         return self._finish_if_terminal(status),True
+
+    def _confirm_full_board_recovery(self, moves, signature):
+        if not moves:
+            return None
+        key='full|'+'|'.join(move.uci() for move in moves)
+        confirmation=self._confirm_key(key)
+        if confirmation<0:
+            if self.consecutive_stable_frames>=2:
+                return self._commit_full_board_recovery(moves,signature)
+            self.confirmation_failure_reason='latest_observation_unstable'
+            return 'recovery_confirmation_timeout',False
+        if confirmation<2:
+            return 'confirming_full_position',False
+        return self._commit_full_board_recovery(moves,signature)
+
+    def _recover_confirmation_timeout(self, feat, signature, rect, reason):
+        self.detection_outcome='POSITION_MISMATCH'
+        self._set_state(RECOVERING,reason)
+        if self.consecutive_stable_frames<2:
+            self.confirmation_failure_reason='latest_observation_unstable'
+            return Snapshot(self.last_verified_fen,rect,self.black_bottom,
+                            reason,False,False)
+        full_known=(self.latest_piece_map is not None and
+                    self.full_board_known_squares>=48)
+        if full_known and self._full_board_score(self.board)[0]==0:
+            self.reference_signature=signature
+            self._clear_confirmation()
+            self.detection_outcome='BOARD_VISIBLE'
+            self._set_state(TRACKING,'timeout_observation_matches_verified_fen')
+            return Snapshot(self.board.fen(),rect,self.black_bottom,
+                            'tracking_after_confirmation_timeout',False,True)
+        occupancy=self._screen_occupancy(feat)
+        if (not full_known and
+                sum(value is not None for value in occupancy)>=48 and
+                not self._screen_conflicts(feat,self.board)):
+            self.reference_signature=signature
+            self._clear_confirmation()
+            self.detection_outcome='BOARD_VISIBLE'
+            self._set_state(TRACKING,'timeout_occupancy_matches_verified_fen')
+            return Snapshot(self.board.fen(),rect,self.black_bottom,
+                            'tracking_after_confirmation_timeout',False,True)
+        moves=self._find_full_board_recovery(max_plies=4) if full_known else None
+        if moves:
+            status,confirmed=self._commit_full_board_recovery(moves,signature)
+            self.detection_outcome='BOARD_VISIBLE'
+            return Snapshot(self.board.fen(),rect,self.black_bottom,
+                            status,confirmed,confirmed)
+        self.confirmation_failure_reason=(self.sync_failure_reason or
+                                          'no_unique_legal_recovery')
+        self.sync_failure_reason=self.confirmation_failure_reason
+        return Snapshot(self.last_verified_fen,rect,self.black_bottom,
+                        'recovering_after_confirmation_timeout',False,False)
 
     def _board_from_piece_map(self, piece_map, turn):
         if piece_map is None or any(value is None for value in piece_map):
@@ -1073,7 +1142,13 @@ class BoardTracker:
             if self.bootstrap_candidates:
                 return self._observe_midgame_bootstrap(feat,frame_signature,rect)
             saved_model=self.export_visual_model()
-            if initial_setup(feat) and self._init_board(feat,rect,frame_signature):
+            starting_position=initial_setup(feat)
+            if starting_position and self.consecutive_stable_frames<2:
+                self._set_state(
+                    VERIFYING_POSITION,'waiting_for_stable_starting_board')
+                return Snapshot('',rect,False,
+                                'confirming_tracking_initialization',False,False)
+            if starting_position and self._init_board(feat,rect,frame_signature):
                 self.reference_signature=frame_signature
                 return Snapshot(self.board.fen(),rect,self.black_bottom,
                                 'tracking_started',True,True)
@@ -1200,8 +1275,8 @@ class BoardTracker:
             uci=winner[1].uci()
             confirmation=self._confirm_key(uci)
             if confirmation<0:
-                return Snapshot(self.last_verified_fen,rect,self.black_bottom,
-                                'move_confirmation_timeout',False,False)
+                return self._recover_confirmation_timeout(
+                    feat,new_signature,rect,'move_confirmation_timeout')
             if confirmation>=2:
                 candidate=self.board.copy(stack=False)
                 candidate.push(winner[1])
@@ -1215,6 +1290,7 @@ class BoardTracker:
                                         status,confirmed,confirmed)
                     self._clear_confirmation()
                     self.detection_outcome='POSITION_MISMATCH'
+                    self.confirmation_failure_reason='candidate_occupancy_mismatch'
                     self._set_state(RECOVERING,'candidate_occupancy_mismatch')
                     return Snapshot(self.board.fen(),rect,self.black_bottom,
                                     'candidate_occupancy_mismatch',False,False)
@@ -1244,6 +1320,7 @@ class BoardTracker:
                 self.detection_outcome='POSITION_MISMATCH'
                 self._set_state(RECOVERING,'ambiguous_two_move_candidates')
                 self.sync_failure_reason='ambiguous_two_move_candidates'
+                self.confirmation_failure_reason='ambiguous_two_move_candidates'
                 return Snapshot(self.last_verified_fen,rect,self.black_bottom,
                                 'ambiguous_two_move_candidates',False,False)
 
@@ -1263,8 +1340,8 @@ class BoardTracker:
             candidate=first.uci()+"|"+second.uci()
             confirmation=self._confirm_key(candidate)
             if confirmation<0:
-                return Snapshot(self.last_verified_fen,rect,self.black_bottom,
-                                'two_move_confirmation_timeout',False,False)
+                return self._recover_confirmation_timeout(
+                    feat,new_signature,rect,'two_move_confirmation_timeout')
             if confirmation>=2:
                 once=self.board.copy(stack=False);once.push(first)
                 candidate=once.copy(stack=False);candidate.push(second)
@@ -1278,6 +1355,7 @@ class BoardTracker:
                                         status,confirmed,confirmed)
                     self._clear_confirmation()
                     self.detection_outcome='POSITION_MISMATCH'
+                    self.confirmation_failure_reason='candidate_occupancy_mismatch'
                     self._set_state(RECOVERING,'candidate_occupancy_mismatch')
                     return Snapshot(self.board.fen(),rect,self.black_bottom,
                                     'candidate_occupancy_mismatch',False,False)
@@ -1306,6 +1384,7 @@ class BoardTracker:
         self.out_of_sync+=1
         self.recovery_attempt_count += 1
         self.sync_failure_reason = 'incomplete_or_ambiguous_move_history'
+        self.confirmation_failure_reason=self.sync_failure_reason
         self.recovery_window_frames+=1
         self.detection_outcome='POSITION_MISMATCH'
         self._set_state(RECOVERING,'incomplete_or_ambiguous_move_history')

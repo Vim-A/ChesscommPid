@@ -82,6 +82,9 @@ def _tracking_diagnostics(frame_timestamp=0):
     last_unobstructed=getattr(_tracker,'last_unobstructed_timestamp',0)
     elapsed=(max(0,int(frame_timestamp)-last_unobstructed)
              if frame_timestamp and last_unobstructed else 0)
+    state_entered=getattr(_tracker,'state_entered_timestamp',0)
+    time_in_state=(max(0,int(frame_timestamp)-state_entered)
+                   if frame_timestamp and state_entered else 0)
     outcome=getattr(_tracker,'detection_outcome','BOARD_NOT_FOUND')
     obstruction=getattr(_tracker,'obstruction_reason','')
     ratio=getattr(_tracker,'board_visibility_ratio',0.)
@@ -98,7 +101,11 @@ def _tracking_diagnostics(frame_timestamp=0):
         'unknownSquareCount': unknown,
         'stableFrameCount': _tracker.consecutive_stable_frames,
         'lastVerifiedFEN': _tracker.last_verified_fen,
+        'pendingMove': getattr(_tracker,'pending',None) or '',
         'lastConfirmedMove': _tracker.last_confirmed_move,
+        'sessionId': _session_id,
+        'confirmationFailureReason': getattr(
+            _tracker,'confirmation_failure_reason',''),
         'moveHistoryLength': len(history),
         'verifiedMoveHistory': history,
         'consecutiveStableFrames': _tracker.consecutive_stable_frames,
@@ -114,6 +121,9 @@ def _tracking_diagnostics(frame_timestamp=0):
         'lastStateTransition': getattr(_tracker,'last_state_transition',''),
         'lastTransitionReason': getattr(
             _tracker,'last_transition_reason',''),
+        'stateTransitionCount': getattr(
+            _tracker,'state_transition_count',0),
+        'timeInCurrentStateMs': time_in_state,
         'debugStatus': debug,
         'processedFrameCount': _tracker.frames,
         'skippedFrameCount': _out_of_order_frames,

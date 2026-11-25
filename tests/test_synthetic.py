@@ -80,12 +80,17 @@ def render(board,black_bottom=False):
                        fill=fill,stroke_width=1,stroke_fill=stroke)
     return im
 
+def initialize(tracker,image):
+    pending=tracker.observe(image)
+    assert pending.status=='confirming_tracking_initialization',pending
+    return tracker.observe(image)
+
 for flip in (False,True):
     board=Board();tracker=v.BoardTracker()
     start=render(board,flip)
     found=v.locate_board(start)
     assert found and abs(found[0])<=3 and abs(found[1]-315)<=3 and abs(found[2]-480)<=3,found
-    snap=tracker.observe(start)
+    snap=initialize(tracker,start)
     assert snap.fen=='start' and snap.black_bottom==flip,(snap,tracker.prototypes)
     board.push_uci('e2e4');shifted=render(board,flip)
     first=tracker.observe(shifted)
@@ -108,7 +113,9 @@ for flip in (False,True):
 for flip in (False,True):
     board=Board(); board.push_uci('e2e4')
     tracker=v.BoardTracker()
-    recovered=tracker.observe(render(board,flip))
+    image=render(board,flip)
+    tracker.observe(image)
+    recovered=tracker.observe(image)
     assert recovered.trusted and recovered.fen=='e2e4',(flip,recovered)
     assert tracker.last_confirmed_move=='e2e4'
     print('PASS bootstrap after missed first move',flip)
@@ -116,7 +123,9 @@ for flip in (False,True):
 for flip in (False,True):
     board=Board(); board.push_uci('e2e4'); board.push_uci('e7e5')
     tracker=v.BoardTracker()
-    recovered=tracker.observe(render(board,flip))
+    image=render(board,flip)
+    tracker.observe(image)
+    recovered=tracker.observe(image)
     assert recovered.trusted and recovered.fen=='e2e4,e7e5',(flip,recovered)
     assert tracker.last_confirmed_move=='e7e5'
     print('PASS bootstrap after missed first exchange',flip)
@@ -125,7 +134,7 @@ for flip in (False,True):
 # be recognized instead of treating the returning pawn as an impossible move.
 for flip in (False,True):
     board=Board(); tracker=v.BoardTracker()
-    tracker.observe(render(board,flip))
+    initialize(tracker,render(board,flip))
     board.push_uci('e2e4')
     moved=render(board,flip)
     tracker.observe(moved); tracker.observe(moved)
@@ -140,7 +149,7 @@ for flip in (False,True):
 # Missed two moves: the scan saw the initial setup, then both sides moved.
 for flip in (False,True):
     board=Board(); tracker=v.BoardTracker()
-    tracker.observe(render(board,flip))
+    initialize(tracker,render(board,flip))
     board.push_uci('e2e4'); board.push_uci('e7e5')
     position=render(board,flip)
     pending=tracker.observe(position)
@@ -151,7 +160,7 @@ for flip in (False,True):
 
 for flip in (False,True):
     board=Board(); tracker=v.BoardTracker()
-    tracker.observe(render(board,flip))
+    initialize(tracker,render(board,flip))
     line=('e2e4','e7e5','g1f3','g8f6','b1c3','b8c6')
     for ply,uci in enumerate(line,1):
         board.push_uci(uci)
