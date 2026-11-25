@@ -26,6 +26,8 @@ _last_timings = {}
 _session_id = uuid.uuid4().hex
 _visual_model_path = ''
 _saved_visual_model = ''
+_last_frame_timestamp = 0
+_out_of_order_frames = 0
 
 
 def _resolved_player_color(player_color, snap):
@@ -71,6 +73,63 @@ def _persist_visual_model():
             if os.path.exists(temporary):os.remove(temporary)
         except OSError:
             pass
+
+
+def _tracking_diagnostics(frame_timestamp=0):
+    history = (_tracker.final_move_history if _tracker.game_over_detected
+               else [move.uci() for move in getattr(_tracker.board,'move_stack',())]
+               if _tracker.board is not None else [])
+    return {
+        'trackingState': _tracker.tracking_state,
+        'lastVerifiedFEN': _tracker.last_verified_fen,
+        'lastConfirmedMove': _tracker.last_confirmed_move,
+        'moveHistoryLength': len(history),
+        'verifiedMoveHistory': history,
+        'consecutiveStableFrames': _tracker.consecutive_stable_frames,
+        'frameTimestamp': int(frame_timestamp or 0),
+        'processedFrameCount': _tracker.frames,
+        'skippedFrameCount': _out_of_order_frames,
+        'twoMoveCandidatesCount': _tracker.two_move_candidates_count,
+        'missingMoveCount': _tracker.missing_move_count,
+        'recoveryAttemptCount': _tracker.recovery_attempt_count,
+        'gameOverDetected': _tracker.game_over_detected,
+        'gameResult': _tracker.game_result,
+        'terminationReason': _tracker.termination_reason,
+        'uiObstructed': _tracker.ui_obstructed,
+        'syncFailureReason': _tracker.sync_failure_reason,
+        'visualNoiseSquares': sorted(_tracker.noisy_squares),
+        'fullBoardKnownSquares': _tracker.full_board_known_squares,
+        'fullBoardMismatchSquares': _tracker.full_board_mismatch_squares,
+        'visualModelLoaded': _tracker.visual_model_loaded,
+        'midgameBootstrapCandidates': len(_tracker.bootstrap_candidates),
+    }
+
+
+def _out_of_order_result(mode, player_color, frame_timestamp):
+    color = str(player_color or '').strip().lower()
+    if color not in ('white','black'):
+        color = ''
+    side = ''
+    if _tracker.board is not None:
+        side = 'white' if _tracker.board.turn == chess.WHITE else 'black'
+    return {
+        'ok': True,
+        'analysisId': '',
+        'status': 'frame_out_of_order',
+        'fen': _tracker.last_verified_fen,
+        'playerColor': color,
+        'sideToMove': side,
+        'sessionId': _session_id,
+        'gameMode': 'ONLINE' if mode == 'online' else 'PLAY_BOTS',
+        'mode': mode,
+        'diagnostics': _tracking_diagnostics(frame_timestamp),
+        'blackBottom': _tracker.black_bottom,
+        'boardOrientation': ('BLACK_BOTTOM' if _tracker.black_bottom
+                             else 'WHITE_BOTTOM'),
+        'rect': {'x': 0, 'y': 0, 'size': 0},
+        'moves': [],
+        'trusted': False,
+    }
 
 
 def initialize(path: str, visual_model_path: str = ''):
@@ -157,17 +216,35 @@ def _analyze(board, multipv=3, max_plies=5, time_limit=0.35):
     return choices
 
 
-def observe(jpeg: bytes, mode: str = "training", player_color: str = "") -> str:
+def observe(jpeg: bytes, mode: str = "training", player_color: str = "",
+            frame_timestamp: int = 0) -> str:
     """Returns JSON text to Java. Serialized to avoid racing with engine I/O."""
-    global _cached_fen, _cached_key, _cached_lines, _last_opponent_move, _last_timings
+    global _cached_fen, _cached_key, _cached_lines, _last_opponent_move
+    global _last_timings, _session_id, _last_frame_timestamp, _out_of_order_frames
     with _lock:
         try:
+            mode = "online" if mode == "online" else "training"
+            timestamp=int(frame_timestamp or 0)
+            if timestamp and timestamp<=_last_frame_timestamp:
+                _out_of_order_frames+=1
+                return json.dumps(
+                    _out_of_order_result(mode,player_color,timestamp),
+                    ensure_ascii=False)
+            if timestamp:
+                _last_frame_timestamp=timestamp
             started = time.perf_counter()
             raw = jpeg if isinstance(jpeg, bytes) else bytes((int(b) & 255) for b in jpeg)
             image_started = time.perf_counter()
             image = read_image(raw)
             snap = _tracker.observe(image)
             _persist_visual_model()
+            if snap.status == "new_game":
+                _session_id = uuid.uuid4().hex
+                _cached_fen = None
+                _cached_key = None
+                _cached_lines = []
+                _last_opponent_move = None
+                _last_timings = {}
             detection_ms = (time.perf_counter() - image_started) * 1000
             diagnostic = _tracker.verify_observed_position()
             player_color = _resolved_player_color(player_color, snap)
@@ -181,19 +258,7 @@ def observe(jpeg: bytes, mode: str = "training", player_color: str = "") -> str:
                 'diagnostic': diagnostic,
                 'timings': {'detection_ms': round(detection_ms, 2)},
                 'sessionId': _session_id,
-                'diagnostics': {
-                    'lastVerifiedFEN': _tracker.last_verified_fen,
-                    'lastConfirmedMove': _tracker.last_confirmed_move,
-                    'moveHistoryLength': len(getattr(_tracker.board, 'move_stack', [])) if _tracker.board else 0,
-                    'missingMoveCount': _tracker.missing_move_count,
-                    'recoveryAttemptCount': _tracker.recovery_attempt_count,
-                    'syncFailureReason': _tracker.sync_failure_reason,
-                    'visualNoiseSquares': sorted(_tracker.noisy_squares),
-                    'fullBoardKnownSquares': _tracker.full_board_known_squares,
-                    'fullBoardMismatchSquares': _tracker.full_board_mismatch_squares,
-                    'visualModelLoaded': _tracker.visual_model_loaded,
-                    'midgameBootstrapCandidates': len(_tracker.bootstrap_candidates),
-                },
+                'diagnostics': _tracking_diagnostics(timestamp),
                 'blackBottom':snap.black_bottom,
                 'boardOrientation': 'BLACK_BOTTOM' if snap.black_bottom else 'WHITE_BOTTOM',
                 'rect': {'x': snap.rect[0], 'y': snap.rect[1], 'size': snap.rect[2]},
@@ -202,7 +267,6 @@ def observe(jpeg: bytes, mode: str = "training", player_color: str = "") -> str:
             }
             # The board tracker is screen-based. No Chess.com account, game ID,
             # API session, or opponent identity is accessed.
-            mode = "online" if mode == "online" else "training"
             result['gameMode'] = 'ONLINE' if mode == 'online' else 'PLAY_BOTS'
             if snap.status == "new_game":
                 _cached_fen = None
@@ -227,6 +291,19 @@ def observe(jpeg: bytes, mode: str = "training", player_color: str = "") -> str:
                     _last_opponent_move = _tracker.board.move_stack[-1].uci()
             result["mode"] = mode
             result["lastOpponentMove"] = _last_opponent_move or ""
+            result['gameResult'] = _tracker.game_result
+            result['terminationReason'] = _tracker.termination_reason
+            if _tracker.game_over_detected:
+                _cached_fen = None
+                _cached_key = None
+                _cached_lines = []
+                _last_opponent_move = None
+                result['analysisId'] = ''
+                result['moves'] = []
+                result['trusted'] = False
+                result['timings']['total_ms'] = round(
+                    (time.perf_counter() - started) * 1000, 2)
+                return json.dumps(result, ensure_ascii=False)
             # Reject analysis if the actual screen contradicts our internal FEN.
             visual_ok = bool(_tracker.board is not None and
                              _tracker.latest_features is not None and
@@ -235,6 +312,16 @@ def observe(jpeg: bytes, mode: str = "training", player_color: str = "") -> str:
             if snap.trusted and not visual_ok:
                 result['status'] = 'visual_position_mismatch'
                 result['trusted'] = False
+            if mode == 'online':
+                _cached_fen = None
+                _cached_key = None
+                _cached_lines = []
+                result['moves'] = []
+                if snap.trusted and visual_ok:
+                    result['status'] = 'tracking_online'
+                result['timings']['total_ms'] = round(
+                    (time.perf_counter() - started) * 1000, 2)
+                return json.dumps(result, ensure_ascii=False)
             if not snap.trusted or not my_turn or not visual_ok:
                 _cached_fen, _cached_lines = None, []
                 if snap.trusted and snap.fen and not my_turn:
@@ -269,7 +356,8 @@ def observe(jpeg: bytes, mode: str = "training", player_color: str = "") -> str:
 
 
 def reset() -> str:
-    global _tracker,_cached_fen,_cached_lines,_last_opponent_move
+    global _tracker,_cached_fen,_cached_key,_cached_lines,_last_opponent_move
+    global _last_timings,_session_id,_last_frame_timestamp,_out_of_order_frames
     with _lock:
         visual_model=_tracker.export_visual_model()
         _tracker = BoardTracker()
@@ -278,8 +366,13 @@ def reset() -> str:
         else:
             _load_visual_model()
         _cached_fen = None
+        _cached_key = None
         _cached_lines = []
         _last_opponent_move = None
+        _last_timings = {}
+        _session_id = uuid.uuid4().hex
+        _last_frame_timestamp = 0
+        _out_of_order_frames = 0
         return 'reset'
 
 

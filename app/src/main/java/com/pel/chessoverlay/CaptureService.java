@@ -22,6 +22,7 @@ import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
 import android.util.DisplayMetrics;
+import android.util.Log;
 import android.view.WindowManager;
 
 import com.chaquo.python.Python;
@@ -88,7 +89,9 @@ public final class CaptureService extends Service {
         projection=manager.getMediaProjection(intent.getIntExtra(EXTRA_RESULT,0),data);
         if(projection==null){stopSelf();return START_NOT_STICKY;}
         sp.edit().remove("playerColor").remove("best").remove("mid").remove("worst")
-                .remove("fen").remove("analysisId").remove("pvText").apply();
+                .remove("fen").remove("analysisId").remove("pvText")
+                .remove("finalVerifiedFEN").remove("gameResult")
+                .remove("terminationReason").apply();
         captureThread=new HandlerThread("ChessCapture");captureThread.start();
         captureHandler=new Handler(captureThread.getLooper());
         DisplayMetrics metrics=new DisplayMetrics();
@@ -141,7 +144,8 @@ public final class CaptureService extends Service {
                                         small.recycle();
                                          byte[] jpg=bytes.toByteArray();
                                          capturedFrameCount++;
-                                         lastFrameTimestamp=android.os.SystemClock.elapsedRealtime();
+                                         long frameTimestamp=android.os.SystemClock.elapsedRealtime();
+                                         lastFrameTimestamp=frameTimestamp;
                                          if (lastFrame != null && Arrays.equals(lastFrame, jpg)
                                                  && !needsStableFrame) {
                                              skippedFrameCount++;
@@ -151,7 +155,8 @@ public final class CaptureService extends Service {
                                          needsStableFrame=false;
                                          lastFrame=jpg;
                                          processedFrameCount++;
-                                        io.execute(()->observe(jpg,(double)ow/newW,(double)oh/newH));
+                                         io.execute(()->observe(jpg,(double)ow/newW,
+                                                 (double)oh/newH,frameTimestamp));
                                     }
                                 } finally {image.close();}
                             }
@@ -173,7 +178,7 @@ public final class CaptureService extends Service {
         Bitmap copy=Bitmap.createBitmap(wide,0,0,image.getWidth(),image.getHeight());
         wide.recycle();return copy;
     }
-    private void observe(byte[] jpeg,double scaleX,double scaleY) {
+    private void observe(byte[] jpeg,double scaleX,double scaleY,long frameTimestamp) {
         try {
             if (!Python.isStarted()) {
                 Python.start(new AndroidPlatform(getApplicationContext()));
@@ -195,7 +200,8 @@ public final class CaptureService extends Service {
             String backendMode="ONLINE".equals(activeMode)?"online":"training";
             String playerColor=sp.getString("playerColor", "");
             String result=Python.getInstance().getModule("embedded_engine")
-                    .callAttr("observe", jpeg, backendMode, playerColor).toString();
+                    .callAttr("observe",jpeg,backendMode,playerColor,frameTimestamp)
+                    .toString();
             JSONObject obj=new JSONObject(result);
             if(!obj.optBoolean("ok",false)) {
                 String error=obj.optString("error","unknown_error");
@@ -205,8 +211,17 @@ public final class CaptureService extends Service {
                 ui.post(OverlayService::refresh);
                 return;
             }
+            String status=obj.optString("status","");
+            if("frame_out_of_order".equals(status))skippedFrameCount++;
             JSONObject diagnostics=obj.optJSONObject("diagnostics");
             if (diagnostics != null) {
+                diagnostics.put("capturedFrameCount",capturedFrameCount);
+                diagnostics.put("processedFrameCount",processedFrameCount);
+                diagnostics.put("skippedFrameCount",skippedFrameCount);
+                diagnostics.put("frameTimestamp",frameTimestamp);
+                diagnostics.put("sessionId",obj.optString("sessionId",""));
+                diagnostics.put("gameMode",activeMode);
+                Log.i("ChessAutoScan",diagnostics.toString());
                 sp.edit().putString("trackingDiagnostics", diagnostics.toString())
                         .putLong("capturedFrameCount", capturedFrameCount)
                         .putLong("processedFrameCount", processedFrameCount)
@@ -215,7 +230,7 @@ public final class CaptureService extends Service {
                         .putString("playerColor", obj.optString("playerColor", sp.getString("playerColor", "")))
                         .apply();
             }
-            String status=obj.optString("status","");
+            if("frame_out_of_order".equals(status))return;
             String responsePlayerColor=obj.optString("playerColor","");
             String sideToMove=obj.optString("sideToMove","");
             boolean playerTurn=!responsePlayerColor.isEmpty()
@@ -223,7 +238,8 @@ public final class CaptureService extends Service {
             needsStableFrame=status.startsWith("confirming_")
                     || "syncing_position".equals(status)
                     || "visual_position_mismatch".equals(status)
-                    || "out_of_sync_restart_at_opening".equals(status)
+                    || "ambiguous_two_move_candidates".equals(status)
+                    || status.endsWith("confirmation_timeout")
                     || "board_repositioned".equals(status);
             String warning=obj.optString("engine_warning","");
             if(!warning.isEmpty())status += " | engine: " + warning;
@@ -235,6 +251,16 @@ public final class CaptureService extends Service {
 
             JSONObject rect=obj.optJSONObject("rect");
             String fen=obj.optString("fen","");
+            boolean gameOver=diagnostics!=null
+                    && diagnostics.optBoolean("gameOverDetected",false);
+            if(gameOver && !fen.isEmpty()) {
+                edit.putString("finalVerifiedFEN",fen)
+                        .putString("gameResult",obj.optString("gameResult",""))
+                        .putString("terminationReason",obj.optString("terminationReason",""));
+            } else if("waiting_for_opening".equals(status)) {
+                edit.remove("finalVerifiedFEN").remove("gameResult")
+                        .remove("terminationReason");
+            }
             if(obj.optBoolean("trusted",false) && playerTurn && rect!=null
                     && rect.optInt("size")>0 && !fen.isEmpty()) {
                 edit.putInt("x",(int)Math.round(rect.optDouble("x")*scaleX));

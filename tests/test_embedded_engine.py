@@ -50,7 +50,7 @@ for black_bottom in (False,True):
     assert len(tracker.piece_templates)==12
 
     target=chess.Board()
-    expected=('e2e4','e7e5','g1f3')
+    expected=('e2e4','d7d5','e4d5')
     for uci in expected:target.push_uci(uci)
     features=[tracker.prototypes[value]
               for value in vision.color_map(target,black_bottom)]
@@ -65,6 +65,23 @@ for black_bottom in (False,True):
     assert tracker.board.turn==target.turn
     assert set(tracker.board.legal_moves)==set(target.legal_moves)
 print('PASS full-board screen snapshot recovers three missed plies')
+
+
+ambiguous=vision.BoardTracker()
+ambiguous.board=chess.Board()
+ambiguous.black_bottom=False
+ambiguous.prototypes={0:(0.05,0.0),1:(0.4,10.0),-1:(0.4,-10.0)}
+ambiguous._learn_piece_templates(full_signature(ambiguous.board,False))
+ambiguous_target=chess.Board()
+for uci in ('e2e4','e7e5','g1f3'):
+    ambiguous_target.push_uci(uci)
+ambiguous_features=[ambiguous.prototypes[value]
+                    for value in vision.color_map(ambiguous_target,False)]
+ambiguous.latest_piece_map=ambiguous._classify_full_board(
+    ambiguous_features,full_signature(ambiguous_target,False))
+assert ambiguous._find_full_board_recovery(max_plies=3) is None
+assert ambiguous.sync_failure_reason=='ambiguous_legal_recovery'
+print('PASS ambiguous legal move order is not fabricated')
 
 
 source=vision.BoardTracker()
@@ -133,7 +150,7 @@ tracker=vision.BoardTracker()
 tracker.observe(render_full_board(chess.Board()))
 assert len(tracker.piece_templates)==12
 target=chess.Board()
-for uci in ('e2e4','e7e5','g1f3'):target.push_uci(uci)
+for uci in ('e2e4','d7d5','e4d5'):target.push_uci(uci)
 snapshots=[tracker.observe(render_full_board(target))]
 assert tracker.full_board_known_squares>=48,tracker.full_board_known_squares
 assert tracker._full_board_score(target)[0]==0,tracker._full_board_score(target)
@@ -156,6 +173,7 @@ class FakeSnapshot:
 class FakeTracker:
     def __init__(self):
         self.board = None
+        self.black_bottom = False
         self.latest_features = None
         self.last_verified_fen = ''
         self.last_confirmed_move = ''
@@ -167,9 +185,20 @@ class FakeTracker:
         self.full_board_mismatch_squares = []
         self.visual_model_loaded = False
         self.bootstrap_candidates = []
+        self.tracking_state = vision.WAITING_NEW_GAME
+        self.consecutive_stable_frames = 0
+        self.frames = 0
+        self.two_move_candidates_count = 0
+        self.game_over_detected = False
+        self.game_result = ''
+        self.termination_reason = ''
+        self.ui_obstructed = False
+        self.final_move_history = []
         self.snapshot = FakeSnapshot()
 
     def observe(self, _image):
+        self.frames += 1
+        self.black_bottom = self.snapshot.black_bottom
         return self.snapshot
 
     def verify_observed_position(self):
@@ -201,3 +230,54 @@ tracker.snapshot = FakeSnapshot(True, False, 'tracking_started')
 trusted_white = json.loads(engine.observe(b'frame', 'training', 'black'))
 assert trusted_white['playerColor'] == 'white'
 print('PASS player color waits for trusted board orientation')
+
+
+engine._last_frame_timestamp=200
+frames_before=tracker.frames
+late=json.loads(engine.observe(b'old frame','training','',199))
+assert late['status']=='frame_out_of_order'
+assert tracker.frames==frames_before
+assert late['diagnostics']['skippedFrameCount']>=1
+duplicate=json.loads(engine.observe(b'duplicate frame','training','',200))
+assert duplicate['status']=='frame_out_of_order'
+assert tracker.frames==frames_before
+print('PASS duplicate and out-of-order frames are rejected before image processing')
+
+
+tracker.snapshot=FakeSnapshot(True,False,'tracking')
+engine._last_frame_timestamp=200
+original_analyze=engine._analyze
+engine._analyze=lambda *_args,**_kwargs: (_ for _ in ()).throw(
+    AssertionError('ONLINE must not run live analysis'))
+online=json.loads(engine.observe(b'frame','online','',201))
+engine._analyze=original_analyze
+assert online['status']=='tracking_online'
+assert online['moves']==[]
+print('PASS ONLINE tracks the board without live engine recommendations')
+
+
+tracker.snapshot=FakeSnapshot(True,False,'game_finished_checkmate')
+tracker.snapshot.fen=tracker.board.fen()
+tracker.tracking_state=vision.GAME_FINISHED
+tracker.game_over_detected=True
+tracker.game_result='0-1'
+tracker.termination_reason='checkmate'
+tracker.final_move_history=['f2f3','e7e5','g2g4','d8h4']
+finished=json.loads(engine.observe(b'frame','training','',202))
+assert not finished['trusted'] and finished['moves']==[]
+assert finished['gameResult']=='0-1'
+assert finished['diagnostics']['trackingState']=='GAME_FINISHED'
+assert finished['diagnostics']['moveHistoryLength']==4
+print('PASS GAME_FINISHED clears analysis and preserves final diagnostics')
+
+
+old_session=engine._session_id
+tracker.game_over_detected=False
+tracker.game_result=''
+tracker.termination_reason=''
+tracker.final_move_history=[]
+tracker.snapshot=FakeSnapshot(True,False,'new_game')
+new_game=json.loads(engine.observe(b'frame','training','',203))
+assert new_game['sessionId']!=old_session
+assert new_game['status']=='waiting_for_opening'
+print('PASS confirmed new game rotates the session id')
