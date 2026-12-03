@@ -319,6 +319,11 @@ public final class CaptureService extends Service {
                     || status.endsWith("confirmation_timeout")
                     || "UI_OBSCURED".equals(trackingState)
                     || "VERIFYING_POSITION".equals(trackingState)
+                    // Recovery needs repeated identical frames; without this the
+                    // duplicate-frame filter starves the tracker and the overlay
+                    // stays on the mismatch status until the screen changes.
+                    || ("RECOVERING".equals(trackingState)
+                        && !"recovery_unresolved".equals(status))
                     || "board_repositioned".equals(status);
             String warning=obj.optString("engine_warning","");
             if(!warning.isEmpty())status += " | engine: " + warning;

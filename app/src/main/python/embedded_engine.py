@@ -138,6 +138,8 @@ def _tracking_diagnostics(frame_timestamp=0):
         'visualNoiseSquares': sorted(_tracker.noisy_squares),
         'fullBoardKnownSquares': _tracker.full_board_known_squares,
         'fullBoardMismatchSquares': _tracker.full_board_mismatch_squares,
+        'pieceMapLegality': getattr(_tracker,'piece_map_legality','unknown'),
+        'illegalBoardFrames': getattr(_tracker,'illegal_board_frames',0),
         'visualModelLoaded': _tracker.visual_model_loaded,
         'midgameBootstrapCandidates': len(_tracker.bootstrap_candidates),
     }

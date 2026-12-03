@@ -303,3 +303,73 @@ for name,fen,uci in edge_cases:
         assert target.is_check()
         assert len(target.attackers(not target.turn,target.king(target.turn)))==2
 print('PASS check, double-check, captures, castling, promotion and sparse endgames')
+
+
+# Regression: position_mismatch_invalid_board must not come from incomplete
+# or transient classifier output.
+def classifier_tracker(piece_map):
+    tracker,_observed=recovery_tracker(False)
+    current=[piece_map]
+
+    def classify(_features, _signature):
+        tracker.full_board_known_squares=sum(
+            value is not None for value in current[0])
+        return list(current[0])
+
+    tracker._classify_full_board=classify
+    return tracker,current
+
+
+incomplete=screen_piece_map(chess.Board())
+for index in range(16,40):
+    incomplete[index]=None
+for index in range(16):
+    incomplete[index]='.'
+unknown_tracker,_current=classifier_tracker(incomplete)
+start_fen=unknown_tracker.board.fen()
+for timestamp in range(100,1300,100):
+    snap=unknown_tracker.observe(checker,timestamp)
+    assert snap.status!='position_mismatch_invalid_board',snap
+    assert unknown_tracker.piece_map_legality==vision.PIECE_MAP_UNKNOWN
+    assert unknown_tracker.board.fen()==start_fen
+    assert not snap.changed
+assert unknown_tracker.last_verified_fen==start_fen
+assert unknown_tracker.tracking_state==vision.RECOVERING
+print('PASS incomplete piece map is never reported as an invalid board')
+
+
+impossible=['.']*64
+impossible[0]='K';impossible[9]='K';impossible[63]='P'
+for index in range(16,32):impossible[index]='Q'
+assert unknown_tracker._piece_map_legality(impossible)==vision.PIECE_MAP_ILLEGAL
+assert unknown_tracker._piece_map_legality(
+    screen_piece_map(chess.Board()))==vision.PIECE_MAP_LEGAL
+
+transient,current=classifier_tracker(impossible)
+first=transient.observe(checker,100)
+assert first.status!='position_mismatch_invalid_board',first
+assert transient.latest_piece_map is None
+current[0]=screen_piece_map(chess.Board())
+second=transient.observe(checker,200)
+assert second.status!='position_mismatch_invalid_board',second
+assert transient.illegal_board_frames==0
+print('PASS one illegal classifier frame is not a hard failure')
+
+
+persistent,current=classifier_tracker(impossible)
+statuses=[persistent.observe(checker,100*step).status for step in range(1,6)]
+assert 'position_mismatch_invalid_board' not in statuses[:3],statuses
+assert statuses[3]=='position_mismatch_invalid_board',statuses
+assert persistent.tracking_state==vision.RECOVERING
+assert persistent.board.fen()==chess.Board().fen()
+assert persistent.last_verified_fen==chess.Board().fen()
+print('PASS stable impossible placement is reported without resetting the FEN')
+
+
+occupancy_ok,current=classifier_tracker(impossible)
+occupancy_ok._screen_conflicts=lambda *_args,**_kwargs:[]
+for step in range(1,6):
+    snap=occupancy_ok.observe(checker,100*step)
+    assert snap.status!='position_mismatch_invalid_board',snap
+assert snap.status=='tracking' and snap.trusted,snap
+print('PASS misclassified piece types do not override matching occupancy')

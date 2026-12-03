@@ -16,6 +16,13 @@ import chess
 
 SAMPLE_WIDTH = 360
 CONFIRMATION_TIMEOUT_FRAMES = 6
+# An impossible piece placement must be read on this many consecutive
+# stable frames, while occupancy also disagrees with the verified FEN,
+# before it is reported as position_mismatch_invalid_board.
+INVALID_BOARD_STABLE_FRAMES = 3
+PIECE_MAP_UNKNOWN = 'unknown'
+PIECE_MAP_LEGAL = 'legal'
+PIECE_MAP_ILLEGAL = 'illegal'
 TRACKING = 'TRACKING'
 CONFIRMING_MOVE = 'CONFIRMING_MOVE'
 RECOVERING = 'RECOVERING'
@@ -277,6 +284,8 @@ class BoardTracker:
         self.state_transition_count=0
         self.confirmation_failure_reason=''
         self.confirmation_timeout_frames=CONFIRMATION_TIMEOUT_FRAMES
+        self.piece_map_legality=PIECE_MAP_UNKNOWN
+        self.illegal_board_frames=0
 
     def _set_state(self, state, reason):
         if self.tracking_state!=state:
@@ -999,17 +1008,43 @@ class BoardTracker:
             return None
         return self.black_bottom if not self._screen_conflicts(feat,initial) else None
 
-    def _piece_map_is_legal_placement(self, piece_map):
+    def _piece_map_legality(self, piece_map):
+        """Tri-state check: an incomplete map is UNKNOWN, never ILLEGAL."""
         if piece_map is None or any(value is None for value in piece_map):
-            return False
+            return PIECE_MAP_UNKNOWN
         original=self.black_bottom
         try:
             for turn in (chess.WHITE,chess.BLACK):
                 if self._board_from_piece_map(piece_map,turn) is not None:
-                    return True
+                    return PIECE_MAP_LEGAL
         finally:
             self.black_bottom=original
-        return False
+        return PIECE_MAP_ILLEGAL
+
+    def _piece_map_is_legal_placement(self, piece_map):
+        return self._piece_map_legality(piece_map)==PIECE_MAP_LEGAL
+
+    def _update_piece_map_legality(self, feat, full_score):
+        legality=self._piece_map_legality(self.latest_piece_map)
+        self.piece_map_legality=legality
+        if legality!=PIECE_MAP_ILLEGAL:
+            self.illegal_board_frames=0
+            return False
+        # An impossible placement can only come from misclassified squares, so
+        # it is never used as full-board evidence for move recovery.
+        self.latest_piece_map=None
+        self.full_board_known_squares=0
+        if self.consecutive_stable_frames<2:
+            # Animation or a changed frame: wait for a repeated frame.
+            self.illegal_board_frames=0
+            return False
+        if full_score<=12 or not self._screen_conflicts(feat,self.board):
+            # Occupancy still agrees with the verified FEN: the piece-type
+            # classifier is wrong, not the tracked position.
+            self.illegal_board_frames=0
+            return False
+        self.illegal_board_frames+=1
+        return self.illegal_board_frames>=INVALID_BOARD_STABLE_FRAMES
 
     def _observe_finished(self, feat, signature, rect, piece_map):
         orientation=self._opening_orientation(feat,piece_map)
@@ -1170,6 +1205,7 @@ class BoardTracker:
                                    sum(value is None
                                        for value in self.latest_piece_map))
         _full_score,self.full_board_mismatch_squares=self._full_board_score(self.board)
+        verified_invalid_board=self._update_piece_map_legality(feat,_full_score)
         opening_orientation=self._opening_orientation(feat,self.latest_piece_map)
 
         if self.game_over_detected:
@@ -1194,8 +1230,7 @@ class BoardTracker:
             return self._verify_after_obstruction(
                 feat,new_signature,rect)
 
-        if (_full_score>12 and self.latest_piece_map is not None and
-                not self._piece_map_is_legal_placement(self.latest_piece_map)):
+        if verified_invalid_board:
             self.detection_outcome='POSITION_MISMATCH'
             self.sync_failure_reason='visible_piece_map_is_not_legal'
             self._set_state(RECOVERING,'visible_piece_map_is_not_legal')
