@@ -769,34 +769,48 @@ class BoardTracker:
         matches=[]
         full_known=(self.latest_piece_map is not None and
                     self.full_board_known_squares>=48)
+        current_conflicts=len(self._screen_conflicts(feat,self.board,False))
+        current_cost=self._cost(feat,color_map(self.board,self.black_bottom))
+        current_full=(self._full_board_score(self.board)[0]
+                      if full_known else 64)
         for plies in range(1,limit+1):
             probe.pop()
-            if self._screen_conflicts(feat,probe,False):
+            conflicts=self._screen_conflicts(feat,probe,False)
+            if len(conflicts)>2:
                 continue
+            cost=self._cost(feat,color_map(probe,self.black_bottom))
             if full_known:
                 score,mismatches=self._full_board_score(probe)
-                occupancy_bad=False
+                occupancy_bad=0
                 for index in mismatches:
                     observed=self.latest_piece_map[index]
                     piece=probe.piece_at(sq_for_index(index,self.black_bottom))
                     if (observed not in (None,'.'))!=(piece is not None):
-                        occupancy_bad=True
-                        break
-                if occupancy_bad or score>4:
+                        occupancy_bad+=1
+                if occupancy_bad>2 or score>4:
                     continue
-                matches.append((score,plies))
+                improved=(score<current_full or len(conflicts)<current_conflicts
+                          or cost<current_cost-2.0)
+                if not improved:
+                    continue
+                matches.append((score,len(conflicts),cost,plies))
             else:
-                cost=self._cost(feat,color_map(probe,self.black_bottom))
-                matches.append((cost,plies))
+                improved=(len(conflicts)<current_conflicts
+                          or cost<current_cost-2.0)
+                if not improved:
+                    continue
+                matches.append((len(conflicts),0,cost,plies))
         if len(matches)==1:
-            return matches[0][1]
+            return matches[0][3]
         if len(matches)>1:
-            matches.sort(key=lambda item:item[0])
-            if matches[1][0]-matches[0][0]>=2.0:
-                return matches[0][1]
+            matches.sort(key=lambda item:(item[0],item[1],item[2]))
+            best,second=matches[0],matches[1]
+            if (second[0]>best[0] or second[1]>best[1]
+                    or second[2]-best[2]>=2.0):
+                return best[3]
         return 0
 
-    def _commit_undo_recovery(self, plies, signature):
+    def _commit_undo_recovery(self, plies, signature, feat=None):
         for _ in range(plies):
             self.board.pop()
         _score,self.full_board_mismatch_squares=self._full_board_score(self.board)
@@ -811,23 +825,27 @@ class BoardTracker:
         self.recovery_paused_signature=None
         self.ui_obstructed=False
         self.noisy_squares.clear()
+        if feat is not None:
+            residual=set(self._screen_conflicts(feat,self.board,False))
+            if len(residual)<=2:
+                self.noisy_squares=residual
         self.detection_outcome='BOARD_VISIBLE'
         self._set_state(TRACKING,'undo_verified')
         return f'undo_{plies}_ply',True
 
-    def _confirm_undo_recovery(self, plies, signature):
+    def _confirm_undo_recovery(self, plies, signature, feat=None):
         if plies<=0:
             return None
         key=f'undo|{plies}'
         confirmation=self._confirm_key(key)
         if confirmation<0:
             if self.consecutive_stable_frames>=2:
-                return self._commit_undo_recovery(plies,signature)
+                return self._commit_undo_recovery(plies,signature,feat)
             self.confirmation_failure_reason='latest_observation_unstable'
             return 'undo_confirmation_timeout',False
         if confirmation<2:
             return 'confirming_undo',False
-        return self._commit_undo_recovery(plies,signature)
+        return self._commit_undo_recovery(plies,signature,feat)
 
     def _recover_confirmation_timeout(self, feat, signature, rect, reason):
         self.detection_outcome='POSITION_MISMATCH'
@@ -1355,7 +1373,7 @@ class BoardTracker:
                     return Snapshot(self.board.fen(),rect,self.black_bottom,
                                     status,confirmed,confirmed)
                 undo_plies=self._find_undo_recovery(feat)
-                undo_recovery=self._confirm_undo_recovery(undo_plies,new_signature)
+                undo_recovery=self._confirm_undo_recovery(undo_plies,new_signature,feat)
                 if undo_recovery is not None:
                     status,confirmed=undo_recovery
                     return Snapshot(self.board.fen(),rect,self.black_bottom,
@@ -1392,7 +1410,7 @@ class BoardTracker:
 
         if isinstance(self.pending,str) and self.pending.startswith('undo|'):
             undo_plies=self._find_undo_recovery(feat)
-            undo_recovery=self._confirm_undo_recovery(undo_plies,new_signature)
+            undo_recovery=self._confirm_undo_recovery(undo_plies,new_signature,feat)
             if undo_recovery is not None:
                 status,confirmed=undo_recovery
                 return Snapshot(self.board.fen(),rect,self.black_bottom,
@@ -1513,7 +1531,7 @@ class BoardTracker:
             return Snapshot(self.board.fen(),rect,self.black_bottom,
                             status,confirmed,confirmed)
         undo_plies=self._find_undo_recovery(feat)
-        undo_recovery=self._confirm_undo_recovery(undo_plies,new_signature)
+        undo_recovery=self._confirm_undo_recovery(undo_plies,new_signature,feat)
         if undo_recovery is not None:
             status,confirmed=undo_recovery
             return Snapshot(self.board.fen(),rect,self.black_bottom,
