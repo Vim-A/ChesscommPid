@@ -14,7 +14,7 @@ public final class ArrowView extends View {
     private final SharedPreferences prefs;
     private static final String[] LABELS = {"BEST", "ALT 1", "ALT 2"};
     private static final String[] KEYS = {"best", "mid", "worst"};
-    private static final int[] COLORS = {0xFF16C7E8, 0xFFFFC247, 0xFFFF5264};
+    private static final int[] COLORS = {0xFF22E57A, 0xFFFFC247, 0xFFFF5264};
 
     public ArrowView(Context context) {
         super(context);
@@ -47,7 +47,7 @@ public final class ArrowView extends View {
             prefs.getString(KEYS[1], ""),
             prefs.getString(KEYS[2], "")
         };
-        boolean useDotMarkers = prefs.getBoolean("useDotMarkers", true);
+        boolean useDotMarkers = prefs.getBoolean("useDotMarkers", false);
         for (int i = moves.length - 1; i >= 0; i--) {
             if (moves[i] != null && moves[i].matches("[a-h][1-8][a-h][1-8][qrbn]?")) {
                 String score = prefs.getString(KEYS[i] + "Score", "");

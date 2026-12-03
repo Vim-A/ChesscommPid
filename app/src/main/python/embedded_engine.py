@@ -374,10 +374,11 @@ def observe(jpeg: bytes, mode: str = "training", player_color: str = "",
                     return json.dumps(result, ensure_ascii=False)
                 analysis_key = (snap.fen, 3, 5, 0.35)
                 if snap.changed or _cached_key != analysis_key:
-                    _cached_fen, _cached_key, _cached_lines = snap.fen, analysis_key, []
+                    _cached_fen, _cached_key, _cached_lines = snap.fen, None, []
                     analysis_started = time.perf_counter()
                     try:
                         _cached_lines = _analyze(_tracker.board, multipv=3, max_plies=5, time_limit=0.35)
+                        _cached_key = analysis_key
                         _last_timings = {'engine_ms': round((time.perf_counter() - analysis_started) * 1000, 2)}
                     except Exception as e:
                         _last_timings = {'engine_ms': round((time.perf_counter() - analysis_started) * 1000, 2)}

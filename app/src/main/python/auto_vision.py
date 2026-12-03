@@ -550,18 +550,32 @@ class BoardTracker:
         return [item['screen_index'] for item in audit['conflicts']]
 
     def _candidate_visual_ok(self, feat, candidate, affected):
+        affected=set(affected)
         if self.latest_piece_map is not None and self.full_board_known_squares>=48:
-            full_score,_mismatches=self._full_board_score(candidate)
+            full_score,mismatches=self._full_board_score(candidate)
             if full_score==0:
                 self.noisy_squares.clear()
                 return True
-            return False
+            # Piece-type templates can misclassify a piece standing on a
+            # highlighted capture/destination square or a different tile color.
+            # Fall back to occupancy checks when mismatches are only piece-type
+            # disagreements on occupied squares or on the moved squares.
+            occupancy_mismatch=False
+            for index in mismatches:
+                observed=self.latest_piece_map[index]
+                piece=candidate.piece_at(sq_for_index(index,self.black_bottom))
+                expected_occupied=piece is not None
+                observed_occupied=observed not in (None,'.')
+                if observed_occupied!=expected_occupied and index not in affected:
+                    occupancy_mismatch=True
+                    break
+            if occupancy_mismatch or full_score>4:
+                return False
         before=set(self._screen_conflicts(feat,self.board,False))
         after=set(self._screen_conflicts(feat,candidate,False))
         if not after:
             self.noisy_squares.clear()
             return True
-        affected=set(affected)
         move_noise=len(after)<=2 and after.issubset(affected)
         old_noise=(len(after)<=2 and len(after)<len(before)
                    and after.issubset(before|affected))
@@ -744,6 +758,76 @@ class BoardTracker:
         if confirmation<2:
             return 'confirming_full_position',False
         return self._commit_full_board_recovery(moves,signature)
+
+    def _find_undo_recovery(self, feat, max_plies=4):
+        """Detect takeback/undo (1..4 plies back in verified move history)."""
+        stack=getattr(self.board,'move_stack',None)
+        if not stack:
+            return 0
+        limit=min(max_plies,len(stack))
+        probe=self.board.copy(stack=True)
+        matches=[]
+        full_known=(self.latest_piece_map is not None and
+                    self.full_board_known_squares>=48)
+        for plies in range(1,limit+1):
+            probe.pop()
+            if self._screen_conflicts(feat,probe,False):
+                continue
+            if full_known:
+                score,mismatches=self._full_board_score(probe)
+                occupancy_bad=False
+                for index in mismatches:
+                    observed=self.latest_piece_map[index]
+                    piece=probe.piece_at(sq_for_index(index,self.black_bottom))
+                    if (observed not in (None,'.'))!=(piece is not None):
+                        occupancy_bad=True
+                        break
+                if occupancy_bad or score>4:
+                    continue
+                matches.append((score,plies))
+            else:
+                cost=self._cost(feat,color_map(probe,self.black_bottom))
+                matches.append((cost,plies))
+        if len(matches)==1:
+            return matches[0][1]
+        if len(matches)>1:
+            matches.sort(key=lambda item:item[0])
+            if matches[1][0]-matches[0][0]>=2.0:
+                return matches[0][1]
+        return 0
+
+    def _commit_undo_recovery(self, plies, signature):
+        for _ in range(plies):
+            self.board.pop()
+        _score,self.full_board_mismatch_squares=self._full_board_score(self.board)
+        self.last_verified_fen=self.board.fen()
+        stack=getattr(self.board,'move_stack',())
+        self.last_confirmed_move=stack[-1].uci() if stack else ''
+        self.recovery_attempt_count+=1
+        self.sync_failure_reason=''
+        self.reference_signature=signature
+        self._clear_confirmation();self.out_of_sync=0
+        self.recovery_window_frames=0
+        self.recovery_paused_signature=None
+        self.ui_obstructed=False
+        self.noisy_squares.clear()
+        self.detection_outcome='BOARD_VISIBLE'
+        self._set_state(TRACKING,'undo_verified')
+        return f'undo_{plies}_ply',True
+
+    def _confirm_undo_recovery(self, plies, signature):
+        if plies<=0:
+            return None
+        key=f'undo|{plies}'
+        confirmation=self._confirm_key(key)
+        if confirmation<0:
+            if self.consecutive_stable_frames>=2:
+                return self._commit_undo_recovery(plies,signature)
+            self.confirmation_failure_reason='latest_observation_unstable'
+            return 'undo_confirmation_timeout',False
+        if confirmation<2:
+            return 'confirming_undo',False
+        return self._commit_undo_recovery(plies,signature)
 
     def _recover_confirmation_timeout(self, feat, signature, rect, reason):
         self.detection_outcome='POSITION_MISMATCH'
@@ -1270,6 +1354,12 @@ class BoardTracker:
                     status,confirmed=recovery
                     return Snapshot(self.board.fen(),rect,self.black_bottom,
                                     status,confirmed,confirmed)
+                undo_plies=self._find_undo_recovery(feat)
+                undo_recovery=self._confirm_undo_recovery(undo_plies,new_signature)
+                if undo_recovery is not None:
+                    status,confirmed=undo_recovery
+                    return Snapshot(self.board.fen(),rect,self.black_bottom,
+                                    status,confirmed,confirmed)
                 self._clear_confirmation()
                 self.out_of_sync+=1
                 self.recovery_window_frames+=1
@@ -1297,6 +1387,14 @@ class BoardTracker:
             recovery=self._confirm_full_board_recovery(moves,new_signature)
             if recovery is not None:
                 status,confirmed=recovery
+                return Snapshot(self.board.fen(),rect,self.black_bottom,
+                                status,confirmed,confirmed)
+
+        if isinstance(self.pending,str) and self.pending.startswith('undo|'):
+            undo_plies=self._find_undo_recovery(feat)
+            undo_recovery=self._confirm_undo_recovery(undo_plies,new_signature)
+            if undo_recovery is not None:
+                status,confirmed=undo_recovery
                 return Snapshot(self.board.fen(),rect,self.black_bottom,
                                 status,confirmed,confirmed)
 
@@ -1359,8 +1457,7 @@ class BoardTracker:
                 return Snapshot(self.last_verified_fen,rect,self.black_bottom,
                                 'ambiguous_two_move_candidates',False,False)
 
-        pairs=[] if full_board_authoritative else self._rank_two_moves(
-            feat,delta,baseline)
+        pairs=self._rank_two_moves(feat,delta,baseline)
         matching=[]
         for item in pairs:
             first,second=item[1]
@@ -1413,6 +1510,12 @@ class BoardTracker:
         recovery=self._confirm_full_board_recovery(moves,new_signature)
         if recovery is not None:
             status,confirmed=recovery
+            return Snapshot(self.board.fen(),rect,self.black_bottom,
+                            status,confirmed,confirmed)
+        undo_plies=self._find_undo_recovery(feat)
+        undo_recovery=self._confirm_undo_recovery(undo_plies,new_signature)
+        if undo_recovery is not None:
+            status,confirmed=undo_recovery
             return Snapshot(self.board.fen(),rect,self.black_bottom,
                             status,confirmed,confirmed)
         self._clear_confirmation()

@@ -58,6 +58,8 @@ public final class CaptureService extends Service {
     private long skippedFrameCount;
     private long lastFrameTimestamp;
     private byte[] lastFrame;
+    private double lastScaleX=1.0;
+    private double lastScaleY=1.0;
     private volatile boolean needsStableFrame;
     private volatile boolean mediaProjectionActive;
     private volatile boolean preserveStopStatus;
@@ -169,6 +171,7 @@ public final class CaptureService extends Service {
         display.resize(w,h,density);
         display.setSurface(next.getSurface());
         reader.close();reader=next;width=w;height=h;
+        lastFrame=null;
         sp.edit().remove("best").remove("mid").remove("worst").apply();
         OverlayService.refresh();
     }
@@ -208,14 +211,27 @@ public final class CaptureService extends Service {
                                          }
                                          needsStableFrame=false;
                                          lastFrame=jpg;
+                                         lastScaleX=(double)ow/newW;
+                                         lastScaleY=(double)oh/newH;
                                          processedFrameCount++;
-                                         io.execute(()->observe(jpg,(double)ow/newW,
-                                                 (double)oh/newH,frameTimestamp));
+                                         io.execute(()->observe(jpg,lastScaleX,
+                                                 lastScaleY,frameTimestamp));
                                     }
                                 } finally {image.close();}
+                            } else if (lastFrame != null) {
+                                consecutiveCaptureFailures=0;
+                                if (needsStableFrame && busy.compareAndSet(false,true)) {
+                                    needsStableFrame=false;
+                                    long frameTimestamp=android.os.SystemClock.elapsedRealtime();
+                                    lastFrameTimestamp=frameTimestamp;
+                                    processedFrameCount++;
+                                    byte[] cached=lastFrame;
+                                    double sx=lastScaleX, sy=lastScaleY;
+                                    io.execute(()->observe(cached,sx,sy,frameTimestamp));
+                                }
                             } else {
                                 consecutiveCaptureFailures++;
-                                if(consecutiveCaptureFailures>=3) {
+                                if(consecutiveCaptureFailures>=5) {
                                     needsStableFrame=true;
                                     sp.edit().putString("scanStatus","capture_waiting_for_frame")
                                             .remove("best").remove("mid").remove("worst").apply();

@@ -72,7 +72,7 @@ public final class OverlayService extends Service {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
-        full.alpha=.70f;
+        full.alpha=.85f;
         full.gravity=Gravity.TOP|Gravity.START;
         wm.addView(arrows,full);
         bubble=new LinearLayout(this);

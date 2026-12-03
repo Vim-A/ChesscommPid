@@ -348,3 +348,98 @@ assert not failed['ok']
 assert failed['status']=='frame_capture_failed'
 assert failed['diagnostics']['detectionOutcome']=='FRAME_CAPTURE_FAILED'
 print('PASS capture failure has a distinct diagnostic outcome')
+
+
+# Regression: bot capture onto a highlighted square can misclassify the piece
+# type in latest_piece_map while occupancy matches. Must not stall on
+# candidate_occupancy_mismatch.
+cap_tracker=vision.BoardTracker()
+cap_board=chess.Board()
+for uci in ('e2e4','d7d5','g1f3'):
+    cap_board.push_uci(uci)
+cap_tracker.board=cap_board
+cap_tracker.black_bottom=False
+cap_tracker.prototypes={0:(0.05,0.0),1:(0.4,10.0),-1:(0.4,-10.0)}
+capture_move=chess.Move.from_uci('d5e4')
+after_capture=cap_board.copy(stack=False)
+after_capture.push(capture_move)
+cap_features=[cap_tracker.prototypes[value]
+              for value in vision.color_map(after_capture,False)]
+cap_map=[]
+for index in range(64):
+    piece=after_capture.piece_at(vision.sq_for_index(index,False))
+    cap_map.append('.' if piece is None else piece.symbol())
+dest_index=cap_tracker._screen_index(capture_move.to_square)
+cap_map[dest_index]='q'  # misclassified piece type on highlighted capture square
+cap_tracker.latest_piece_map=cap_map
+cap_tracker.full_board_known_squares=64
+assert cap_tracker._candidate_visual_ok(
+    cap_features,after_capture,cap_tracker._affected(capture_move))
+# Unrelated occupancy mismatch in piece_map must still be rejected.
+bad_map=list(cap_map)
+bad_map[cap_tracker._screen_index(chess.A4)]='P'
+cap_tracker.latest_piece_map=bad_map
+assert not cap_tracker._candidate_visual_ok(
+    cap_features,after_capture,cap_tracker._affected(capture_move))
+print('PASS capture with highlighted piece-type misclassification is accepted')
+
+
+# Regression: failed engine analysis must not poison _cached_key for retries.
+tracker.board=chess.Board()
+tracker.latest_features=[(0.4,10.0)]*64
+tracker.game_over_detected=False
+tracker.snapshot=FakeSnapshot(True,False,'tracking')
+tracker.snapshot.fen=tracker.board.fen()
+tracker.snapshot.rect=(0,315,480)
+engine._cached_fen=None
+engine._cached_key=None
+engine._cached_lines=[]
+attempts=[0]
+original_analyze=engine._analyze
+def flaky_analyze(board, multipv=3, max_plies=5, time_limit=0.35):
+    attempts[0]+=1
+    if attempts[0]==1:
+        raise TimeoutError('cold start timeout')
+    return [{'uci':'e2e4','san':'e4','cp':35,'mate':None,'pv':[{'uci':'e2e4','san':'e4'}],'depth':12,'label':'BEST','delta_cp':0}]
+engine._analyze=flaky_analyze
+try:
+    first_try=json.loads(engine.observe(b'frame','training','white',205))
+    second_try=json.loads(engine.observe(b'frame','training','white',206))
+finally:
+    engine._analyze=original_analyze
+assert first_try['moves']==[] and 'engine_warning' in first_try
+assert len(second_try['moves'])==1 and second_try['moves'][0]['uci']=='e2e4'
+assert attempts[0]==2
+print('PASS engine error does not cache empty moves and retries on next frame')
+
+
+# Regression: takeback/undo (2 plies in Play Bots after a pawn capture, which
+# cannot be reached by forward legal moves) must resync cleanly and allow
+# playing a different move afterwards.
+undo_tracker=vision.BoardTracker()
+undo_board=chess.Board()
+start_img=render_full_board(undo_board,False)
+undo_tracker.observe(start_img,100)
+undo_tracker.observe(start_img,500)
+for idx,uci in enumerate(('e2e4','d7d5','e4d5','d8d5'),1):
+    undo_board.push_uci(uci)
+    frame=render_full_board(undo_board,False)
+    undo_tracker.observe(frame,500+idx*800-400)
+    snap=undo_tracker.observe(frame,500+idx*800)
+    assert snap.trusted and undo_tracker.board.fen()==undo_board.fen(),(uci,snap)
+# User clicks Undo in Play Bots (reverts 2 plies: d8d5 and e4d5).
+undo_board.pop()
+undo_board.pop()
+undone_img=render_full_board(undo_board,False)
+pending_undo=undo_tracker.observe(undone_img,4100)
+synced_undo=undo_tracker.observe(undone_img,4500)
+assert pending_undo.status=='confirming_undo',pending_undo
+assert synced_undo.trusted and synced_undo.status=='undo_2_ply',synced_undo
+assert undo_tracker.board.fen()==undo_board.fen()
+# User now plays a different move (2.Nc3).
+undo_board.push_uci('b1c3')
+alt_img=render_full_board(undo_board,False)
+undo_tracker.observe(alt_img,4900)
+after_alt=undo_tracker.observe(alt_img,5300)
+assert after_alt.trusted and undo_tracker.board.fen()==undo_board.fen(),after_alt
+print('PASS 2-ply undo resyncs cleanly and tracks the new move afterwards')
