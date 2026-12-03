@@ -31,9 +31,9 @@ public final class MainActivity extends Activity {
         label(root, "CHESS AUTO SCAN v0.7 · ACCESSIBILITY PROBE", 22);
         label(root, "Deteksi papan dan langkah otomatis dari tangkapan layar Android. Buka Chess.com lalu mulai dari posisi awal permainan. Aplikasi ini bekerja lokal tanpa Termux.", 15);
         SharedPreferences prefs=getSharedPreferences("training",MODE_PRIVATE);
-        String mode="ONLINE";
-        prefs.edit().putString("gameMode", mode).putString("mode", "online").apply();
-        status = label(root, "Mode aktif: ONLINE", 15);
+        String mode="PLAY_BOTS";
+        prefs.edit().putString("gameMode", mode).putString("mode", "training").apply();
+        status = label(root, "Mode aktif: PLAY_BOTS", 15);
         button(root, "Mode baca notasi (tanpa screenshot)", this::enableTextMode);
         button(root, "Buka pengaturan Accessibility HP", () -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         button(root, "Lihat hasil baca notasi", () -> {
