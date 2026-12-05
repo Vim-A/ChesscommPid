@@ -554,3 +554,98 @@ for black_bottom in (False,True):
     assert snap.trusted and snap.status.startswith('absolute_resync'),statuses
     assert looping.board.board_fen()==far.board_fen(),statuses
 print('PASS alternating confirming_move no longer blocks the full-board re-read')
+
+
+# Regression: in late/hard games a moved king can be misclassified as another
+# piece (or duplicated) by the template matcher, making board.is_valid() False
+# and causing permanent recovery_unresolved. _repair_piece_map restores a valid
+# single-king placement.
+repair_tracker=vision.BoardTracker()
+repair_tracker.board=chess.Board()
+repair_tracker.black_bottom=False
+repair_tracker.prototypes={0:(0.05,0.0),1:(0.4,10.0),-1:(0.4,-10.0)}
+repair_tracker._learn_piece_templates(full_signature(repair_tracker.board,False))
+endgame=chess.Board('6k1/5ppp/8/8/8/8/5PPP/5RK1 w - - 0 30')
+endgame_sig=full_signature(endgame,False)
+broken_map=['.']*64
+for idx in range(64):
+    pc=endgame.piece_at(vision.sq_for_index(idx,False))
+    if pc is not None:
+        broken_map[idx]=pc.symbol()
+# Corrupt white king into a queen and add a back-rank white pawn glitch.
+wk_idx=repair_tracker._screen_index(chess.G1)
+wr_idx=repair_tracker._screen_index(chess.F1)
+broken_map[wk_idx]='Q'
+broken_map[wr_idx]='P'
+repaired=repair_tracker._repair_piece_map(broken_map,endgame_sig)
+assert repaired is not None
+assert repaired[wk_idx]=='K'
+assert repaired[wr_idx]=='R'
+repaired_board=repair_tracker._board_from_piece_map(repaired,chess.WHITE)
+assert repaired_board is not None and repaired_board.board_fen()==endgame.board_fen()
+print('PASS endgame king/back-rank glitches are repaired for valid resync')
+
+
+# Regression: a crashed/errored engine handle must be reset to None so the next
+# frame spawns a fresh Stockfish process instead of failing forever.
+class DeadEngine:
+    def __init__(self): self.quit_called=False
+    def quit(self): self.quit_called=True
+
+dead=DeadEngine()
+engine._engine=dead
+tracker.board=chess.Board()
+tracker.latest_features=[(0.4,10.0)]*64
+tracker.game_over_detected=False
+tracker.snapshot=FakeSnapshot(True,False,'tracking')
+tracker.snapshot.fen=tracker.board.fen()
+tracker.snapshot.rect=(0,315,480)
+engine._cached_fen=None
+engine._cached_key=None
+engine._cached_lines=[]
+orig_analyze=engine._analyze
+engine._analyze=lambda *a,**kw: (_ for _ in ()).throw(RuntimeError('engine died'))
+try:
+    crashed=json.loads(engine.observe(b'frame','training','white',210))
+finally:
+    engine._analyze=orig_analyze
+assert 'engine_warning' in crashed
+assert dead.quit_called and engine._engine is None
+print('PASS crashed engine handle is reset for automatic restart')
+
+
+# Regression: adaptive piece templates learn opposite-tile-color variants and
+# persist them through export/import_visual_model.
+adapt=vision.BoardTracker()
+adapt.board=chess.Board()
+adapt.black_bottom=False
+adapt.prototypes={0:(0.05,0.0),1:(0.4,10.0),-1:(0.4,-10.0)}
+adapt._learn_piece_templates(full_signature(adapt.board,False))
+# White king starts only on dark square e1 (parity 1).
+assert set(adapt.piece_variants['K'].keys())=={1}
+# Move white king to light square f1 and adapt on clean squares.
+adapt.board.set_piece_at(chess.E1,None)
+adapt.board.set_piece_at(chess.F1,chess.Piece.from_symbol('K'))
+sig_after=full_signature(adapt.board,False)
+alt_king_vec=tuple(v+3 for v in template_pixels['K'])
+sig_after[adapt._screen_index(chess.F1)]=alt_king_vec
+adapt._adapt_piece_templates(sig_after,excluded=())
+assert 0 in adapt.piece_variants['K']
+assert adapt._symbol_distance(alt_king_vec,'K')==0.0
+exported=adapt.export_visual_model()
+reloaded=vision.BoardTracker()
+assert reloaded.import_visual_model(exported)
+assert 0 in reloaded.piece_variants['K']
+print('PASS adaptive piece templates learn and persist opposite tile variants')
+
+
+# Regression: manual force_resync recovers a far position on the very next frame.
+manual=lost_tracker(False)
+manual_target=chess.Board()
+for uci in far_line:manual_target.push_uci(uci)
+manual_frame=render_full_board(manual_target,False)
+manual.force_resync()
+instant=manual.observe(manual_frame,1200)
+assert instant.trusted and instant.status.startswith('absolute_resync'),instant
+assert manual.board.board_fen()==manual_target.board_fen()
+print('PASS manual force_resync rebuilds the board immediately')

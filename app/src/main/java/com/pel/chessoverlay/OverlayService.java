@@ -84,11 +84,23 @@ public final class OverlayService extends Service {
         bubble.setOrientation(LinearLayout.VERTICAL);
         bubble.setPadding(12,8,12,8);
         bubble.setBackgroundColor(0xDA182532);
+        LinearLayout header=new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
         title=new TextView(this);
         title.setTextColor(Color.WHITE);title.setTextSize(12);
         title.setText("SCAN: menunggu");
         title.setPadding(9,8,9,8);
-        bubble.addView(title);
+        header.addView(title);
+        TextView resync=new TextView(this);
+        resync.setText("↻");
+        resync.setTextColor(0xFF22E57A);
+        resync.setTextSize(15);
+        resync.setPadding(12,6,10,6);
+        resync.setOnClickListener(v -> startService(
+                new Intent(this, CaptureService.class).setAction(CaptureService.ACTION_RESYNC)));
+        header.addView(resync);
+        bubble.addView(header);
         pv=new TextView(this);
         pv.setTextColor(0xFFE5F4F7);
         pv.setTextSize(11);

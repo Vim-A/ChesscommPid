@@ -41,6 +41,7 @@ public final class CaptureService extends Service {
     public static final String EXTRA_RESULT="projectionResult";
     public static final String EXTRA_DATA="projectionData";
     public static final String ACTION_STOP="com.pel.chessoverlay.STOP_CAPTURE";
+    public static final String ACTION_RESYNC="com.pel.chessoverlay.RESYNC_CAPTURE";
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final ExecutorService io=Executors.newSingleThreadExecutor();
     private final AtomicBoolean busy=new AtomicBoolean(false);
@@ -61,6 +62,7 @@ public final class CaptureService extends Service {
     private double lastScaleX=1.0;
     private double lastScaleY=1.0;
     private volatile boolean needsStableFrame;
+    private volatile boolean arrowsSteady;
     private volatile boolean mediaProjectionActive;
     private volatile boolean preserveStopStatus;
     private int consecutiveCaptureFailures;
@@ -74,6 +76,25 @@ public final class CaptureService extends Service {
     }
     @Override public int onStartCommand(Intent intent,int flags,int id) {
         if (intent!=null && ACTION_STOP.equals(intent.getAction())) {stopSelf();return START_NOT_STICKY;}
+        if (intent!=null && ACTION_RESYNC.equals(intent.getAction())) {
+            if (projection!=null && !stopped) {
+                arrowsSteady=false;
+                needsStableFrame=true;
+                sp.edit().putString("scanStatus","resyncing")
+                        .remove("best").remove("bestScore").remove("mid").remove("worst")
+                        .remove("pvText").remove("fen").remove("analysisId").apply();
+                OverlayService.refresh();
+                io.execute(()->{
+                    if (Python.isStarted() && pythonInitialized) {
+                        try {
+                            Python.getInstance().getModule("embedded_engine").callAttr("force_resync");
+                        } catch (Exception ignored) {
+                        }
+                    }
+                });
+            }
+            return START_NOT_STICKY;
+        }
         if(projection!=null)return START_NOT_STICKY;
         if (intent==null || !intent.hasExtra(EXTRA_DATA)) {
             preserveStopStatus=true;
@@ -252,7 +273,8 @@ public final class CaptureService extends Service {
                     finally {OverlayService.setScanHidden(false);}
                 },50);
             }
-            ui.postDelayed(this,400);
+            long nextDelay=(arrowsSteady && !needsStableFrame)?750L:400L;
+            ui.postDelayed(this,nextDelay);
         }
     };
     private Bitmap toBitmap(Image image) {
@@ -404,6 +426,8 @@ public final class CaptureService extends Service {
 
              }
 
+            arrowsSteady=obj.optBoolean("trusted",false) && playerTurn
+                    && status.startsWith("ready_") && warning.isEmpty();
             edit.apply();
             ui.post(OverlayService::refresh);
         } catch(Exception ex) {

@@ -284,6 +284,7 @@ class BoardTracker:
         self.sync_failure_reason=''
         self.noisy_squares=set()
         self.piece_templates={}
+        self.piece_variants={}
         self.piece_template_limits={}
         self.latest_piece_map=None
         self.full_board_known_squares=0
@@ -326,6 +327,7 @@ class BoardTracker:
         self.absolute_pending_fen=None
         self.absolute_confirmations=0
         self.absolute_resync_count=0
+        self.force_absolute_resync=False
 
     def _set_state(self, state, reason):
         if self.tracking_state!=state:
@@ -446,6 +448,10 @@ class BoardTracker:
                           for key,value in self.prototypes.items()},
             'pieceTemplates':{key:list(value)
                               for key,value in self.piece_templates.items()},
+            'pieceVariants':{
+                key:{str(parity):list(vec) for parity,vec in variants.items()}
+                for key,variants in self.piece_variants.items()
+            },
             'pieceTemplateLimits':self.piece_template_limits,
         }
 
@@ -466,8 +472,27 @@ class BoardTracker:
         lengths={len(value) for value in templates.values()}
         if len(lengths)!=1 or not lengths or next(iter(lengths))==0:
             return False
+        expected_len=next(iter(lengths))
+        variants={}
+        raw_variants=model.get('pieceVariants')
+        if isinstance(raw_variants,dict):
+            for key,entries in raw_variants.items():
+                if key not in templates or not isinstance(entries,dict):
+                    continue
+                parsed={}
+                for parity_key,vec in entries.items():
+                    try:
+                        parity=int(parity_key)
+                        values=tuple(float(v) for v in vec)
+                    except (TypeError,ValueError):
+                        continue
+                    if parity in (0,1) and len(values)==expected_len:
+                        parsed[parity]=values
+                if parsed:
+                    variants[key]=parsed
         self.prototypes=prototypes
         self.piece_templates=templates
+        self.piece_variants=variants
         self.piece_template_limits=limits
         self.visual_model_loaded=True
         return True
@@ -671,13 +696,27 @@ class BoardTracker:
     def _template_distance(a,b):
         return sum(abs(x-y) for x,y in zip(a,b))/(len(a) or 1)
 
+    def _symbol_distance(self, visual, symbol):
+        base=self.piece_templates.get(symbol)
+        best=self._template_distance(visual,base) if base is not None else 1e9
+        for variant in self.piece_variants.get(symbol,()).values() if isinstance(self.piece_variants.get(symbol),dict) else ():
+            dist=self._template_distance(visual,variant)
+            if dist<best:
+                best=dist
+        return best
+
     def _learn_piece_templates(self, signature):
         groups={}
+        by_parity={}
         for index,visual in enumerate(signature):
             piece=self.board.piece_at(sq_for_index(index,self.black_bottom))
             if piece is not None and hasattr(piece,'symbol'):
-                groups.setdefault(piece.symbol(),[]).append(visual)
+                symbol=piece.symbol()
+                groups.setdefault(symbol,[]).append(visual)
+                parity=((index//8)+(index%8))&1
+                by_parity.setdefault(symbol,{}).setdefault(parity,[]).append(visual)
         templates={}
+        variants={}
         limits={}
         for symbol,samples in groups.items():
             template=tuple(statistics.median(values)
@@ -686,9 +725,33 @@ class BoardTracker:
                         for sample in samples),default=0.)
             templates[symbol]=template
             limits[symbol]=max(12.,spread*2.5+5.)
+            variants[symbol]={
+                parity:tuple(statistics.median(values) for values in zip(*psamples))
+                for parity,psamples in by_parity.get(symbol,{}).items()
+            }
         if len(templates)==12:
             self.piece_templates=templates
+            self.piece_variants=variants
             self.piece_template_limits=limits
+
+    def _adapt_piece_templates(self, signature, excluded=()):
+        """Learn opposite-tile-color variants for verified pieces on clean squares."""
+        if len(self.piece_templates)!=12 or self.board is None or signature is None:
+            return
+        excluded_set=set(excluded)
+        if self.latest_frame is not None and self.rect is not None:
+            excluded_set.update(last_move_highlights(self.latest_frame,self.rect))
+        for index,visual in enumerate(signature):
+            if index in excluded_set or index in self.noisy_squares:
+                continue
+            piece=self.board.piece_at(sq_for_index(index,self.black_bottom))
+            if piece is None or not hasattr(piece,'symbol'):
+                continue
+            symbol=piece.symbol()
+            parity=((index//8)+(index%8))&1
+            slot=self.piece_variants.setdefault(symbol,{})
+            if parity not in slot:
+                slot[parity]=visual
 
     def _classify_full_board(self, feat, signature):
         if len(self.piece_templates)!=12:
@@ -704,8 +767,8 @@ class BoardTracker:
                 result.append(None)
                 continue
             ranked=sorted(
-                (self._template_distance(visual,template),symbol)
-                for symbol,template in self.piece_templates.items()
+                (self._symbol_distance(visual,symbol),symbol)
+                for symbol in self.piece_templates
             )
             best_distance,symbol=ranked[0]
             second_distance=ranked[1][0] if len(ranked)>1 else 1e9
@@ -1256,11 +1319,38 @@ class BoardTracker:
         return Snapshot(self.last_verified_fen,rect,self.black_bottom,
                         'position_mismatch_recovering',False,False)
 
+    def force_resync(self):
+        """User-requested manual resync from the overlay button."""
+        self._clear_confirmation()
+        self._reset_absolute_resync()
+        self.recovery_paused_signature=None
+        self.recovery_window_frames=0
+        self.out_of_sync=0
+        self.sync_failure_reason=''
+        self.force_absolute_resync=True
+
     def observe(self, img, frame_timestamp=0):
         """Track one frame; fall back to reading the whole board when stuck."""
         self.latest_frame=None
         self.latest_signature=None
         snap=self._observe_frame(img,frame_timestamp)
+        if self.force_absolute_resync:
+            if (self.board is not None and not self.game_over_detected and
+                    self.latest_features is not None and self.latest_signature is not None and
+                    len(self.piece_templates)==12):
+                # Give user-triggered resync immediate priority on the next stable frame.
+                self.force_absolute_resync=False
+                self.consecutive_stable_frames=max(2,self.consecutive_stable_frames)
+                self.absolute_confirmations=1
+                piece_map=self._relaxed_piece_map(self.latest_features,self.latest_signature)
+                board,_src=(None,'') if piece_map is None else self._absolute_board(piece_map)
+                if board is not None:
+                    self.absolute_pending_fen=board.fen()
+                resynced=self._try_absolute_resync(snap.rect)
+                if resynced is not None:
+                    return resynced
+            elif snap.trusted:
+                self.force_absolute_resync=False
         if snap.trusted:
             self._reset_absolute_resync()
             return snap
@@ -1278,12 +1368,53 @@ class BoardTracker:
         self.absolute_pending_fen=None
         self.absolute_confirmations=0
 
-    def _relaxed_piece_map(self, feat, signature, max_unknown=10):
+    def _best_symbol_matching(self, visual, candidates):
+        return min(
+            (self._symbol_distance(visual,symbol),symbol)
+            for symbol in candidates if symbol in self.piece_templates)[1]
+
+    def _repair_piece_map(self, piece_map, signature):
+        """Fix impossible classifier glitches (back-rank pawns, missing/extra kings)."""
+        if piece_map is None or len(self.piece_templates)!=12:
+            return piece_map
+        repaired=list(piece_map)
+        # Pawns cannot stand on rank 1 or rank 8.
+        for index,symbol in enumerate(repaired):
+            if symbol in ('P','p'):
+                rank=chess.square_rank(sq_for_index(index,self.black_bottom))
+                if rank in (0,7):
+                    pool='NBRQ' if symbol=='P' else 'nbrq'
+                    repaired[index]=self._best_symbol_matching(signature[index],pool)
+        # Enforce exactly one king per side using closest king template distance.
+        for king,non_king in (('K','PNBRQ'),('k','pnbrq')):
+            kings=[i for i,s in enumerate(repaired) if s==king]
+            if len(kings)==0:
+                same_color=[i for i,s in enumerate(repaired)
+                            if s not in (None,'.') and s.isupper()==king.isupper()]
+                if not same_color:
+                    return None
+                best_idx=min(
+                    same_color,
+                    key=lambda i: self._symbol_distance(signature[i],king))
+                repaired[best_idx]=king
+            elif len(kings)>1:
+                keep=min(
+                    kings,
+                    key=lambda i: self._symbol_distance(signature[i],king))
+                for idx in kings:
+                    if idx==keep:
+                        continue
+                    rank=chess.square_rank(sq_for_index(idx,self.black_bottom))
+                    pool=non_king.replace('P','').replace('p','') if rank in (0,7) else non_king
+                    repaired[idx]=self._best_symbol_matching(signature[idx],pool)
+        return repaired
+
+    def _relaxed_piece_map(self, feat, signature, max_unknown=20):
         """Full piece map where uncertain squares are resolved by nearest template.
 
         Squares the strict classifier could not decide (highlighted squares,
-        animation remnants) are filled using the closest learned sprite, with
-        the last tracked position as a tie-breaker.
+        pieces on opposite tile colors, animation remnants) are filled using
+        the closest learned sprite, with the last tracked position as a tie-breaker.
         """
         strict=self._classify_full_board(feat,signature)
         if strict is None:
@@ -1300,21 +1431,20 @@ class BoardTracker:
             visual=signature[index]
             empty_distance=sum(abs(value) for value in visual)/(len(visual) or 1)
             best_distance,best_symbol=min(
-                (self._template_distance(visual,template),symbol)
-                for symbol,template in self.piece_templates.items())
+                (self._symbol_distance(visual,symbol),symbol)
+                for symbol in self.piece_templates)
             if occupancy[index] is None and empty_distance<best_distance:
                 result[index]='.'
                 continue
             hint=(self.board.piece_at(sq_for_index(index,self.black_bottom))
                   if self.board is not None else None)
             if hint is not None:
-                hint_distance=self._template_distance(
-                    visual,self.piece_templates[hint.symbol()])
+                hint_distance=self._symbol_distance(visual,hint.symbol())
                 if hint_distance<=best_distance*1.25+2.:
                     result[index]=hint.symbol()
                     continue
             result[index]=best_symbol
-        return result
+        return self._repair_piece_map(result,signature)
 
     def _turn_from_highlights(self, piece_map):
         """Side to move from Chess.com's last-move highlight, if unambiguous."""
@@ -1632,7 +1762,9 @@ class BoardTracker:
                     self._set_state(RECOVERING,'candidate_occupancy_mismatch')
                     return Snapshot(self.board.fen(),rect,self.black_bottom,
                                     'candidate_occupancy_mismatch',False,False)
+                affected_move=self._affected(winner[1])
                 self.board.push(winner[1])
+                self._adapt_piece_templates(new_signature,affected_move)
                 _score,self.full_board_mismatch_squares=self._full_board_score(self.board)
                 self.last_verified_fen=self.board.fen()
                 self.last_confirmed_move=uci
@@ -1697,6 +1829,7 @@ class BoardTracker:
                     return Snapshot(self.board.fen(),rect,self.black_bottom,
                                     'candidate_occupancy_mismatch',False,False)
                 self.board.push(first);self.board.push(second)
+                self._adapt_piece_templates(new_signature,affected)
                 _score,self.full_board_mismatch_squares=self._full_board_score(self.board)
                 self.last_verified_fen=self.board.fen()
                 self.last_confirmed_move=second.uci()

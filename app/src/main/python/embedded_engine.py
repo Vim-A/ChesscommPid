@@ -185,6 +185,16 @@ def initialize(path: str, visual_model_path: str = ''):
     return 'Engine ada: ' + path
 
 
+def _reset_engine():
+    global _engine
+    if _engine is not None:
+        try:
+            _engine.quit()
+        except Exception:
+            pass
+        _engine = None
+
+
 def _get_engine():
     global _engine
     if _engine is None:
@@ -212,7 +222,7 @@ def _validated_pv(board, pv, max_plies=5):
     return result
 
 
-def _analyze(board, multipv=3, max_plies=5, time_limit=0.35):
+def _analyze(board, multipv=2, max_plies=5, time_limit=0.30):
     if board is None or not board.is_valid():
         raise ValueError('Posisi FEN tidak valid')
     legal = list(board.legal_moves)
@@ -373,15 +383,16 @@ def observe(jpeg: bytes, mode: str = "training", player_color: str = "",
                     result['trusted'] = False
                     _cached_fen, _cached_lines = None, []
                     return json.dumps(result, ensure_ascii=False)
-                analysis_key = (snap.fen, 3, 5, 0.35)
+                analysis_key = (snap.fen, 2, 5, 0.30)
                 if snap.changed or _cached_key != analysis_key:
                     _cached_fen, _cached_key, _cached_lines = snap.fen, None, []
                     analysis_started = time.perf_counter()
                     try:
-                        _cached_lines = _analyze(_tracker.board, multipv=3, max_plies=5, time_limit=0.35)
+                        _cached_lines = _analyze(_tracker.board, multipv=2, max_plies=5, time_limit=0.30)
                         _cached_key = analysis_key
                         _last_timings = {'engine_ms': round((time.perf_counter() - analysis_started) * 1000, 2)}
                     except Exception as e:
+                        _reset_engine()
                         _last_timings = {'engine_ms': round((time.perf_counter() - analysis_started) * 1000, 2)}
                         result['engine_warning'] = f'{type(e).__name__}: {str(e)[:120]}'
                 if _cached_lines:
@@ -404,6 +415,16 @@ def observe(jpeg: bytes, mode: str = "training", player_color: str = "",
                 'sessionId':_session_id,
                 'diagnostics':diagnostics,
             },ensure_ascii=False)
+
+
+def force_resync() -> str:
+    global _cached_fen,_cached_key,_cached_lines
+    with _lock:
+        _tracker.force_resync()
+        _cached_fen = None
+        _cached_key = None
+        _cached_lines = []
+        return 'resyncing'
 
 
 def reset() -> str:
