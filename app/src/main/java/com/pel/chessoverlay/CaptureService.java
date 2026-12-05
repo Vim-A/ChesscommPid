@@ -326,9 +326,11 @@ public final class CaptureService extends Service {
             boolean playerTurn=!responsePlayerColor.isEmpty()
                     && responsePlayerColor.equals(sideToMove);
             String trackingState=diagnostics==null?"":diagnostics.optString("trackingState","");
+            String warning=obj.optString("engine_warning","");
             needsStableFrame=status.startsWith("confirming_")
                     || status.startsWith("verifying_")
                     || status.startsWith("ui_obscured_")
+                    || !warning.isEmpty()
                     || "syncing_position".equals(status)
                     || "visual_position_mismatch".equals(status)
                     || "ambiguous_two_move_candidates".equals(status)
@@ -341,7 +343,6 @@ public final class CaptureService extends Service {
                     || ("RECOVERING".equals(trackingState)
                         && !"recovery_unresolved".equals(status))
                     || "board_repositioned".equals(status);
-            String warning=obj.optString("engine_warning","");
             if(!warning.isEmpty())status += " | engine: " + warning;
             if((status.startsWith("ui_obscured_")||status.startsWith("verifying_"))
                     && diagnostics!=null) {
@@ -351,7 +352,7 @@ public final class CaptureService extends Service {
             SharedPreferences.Editor edit=sp.edit().putString("scanStatus",status)
                      .putString("playerColor",responsePlayerColor)
                      .putString("sideToMove",sideToMove)
-                     .remove("best").remove("mid").remove("worst").remove("pvText")
+                     .remove("best").remove("bestScore").remove("mid").remove("worst").remove("pvText")
                      .remove("fen").remove("analysisId");
 
             JSONObject rect=obj.optJSONObject("rect");

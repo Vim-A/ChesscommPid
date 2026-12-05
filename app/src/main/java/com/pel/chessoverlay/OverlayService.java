@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.os.Build;
 import android.os.IBinder;
 import android.provider.Settings;
 import android.view.Gravity;
@@ -74,8 +75,13 @@ public final class OverlayService extends Service {
                 PixelFormat.TRANSLUCENT);
         full.alpha=.85f;
         full.gravity=Gravity.TOP|Gravity.START;
+        if (Build.VERSION.SDK_INT >= 28) {
+            full.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
         wm.addView(arrows,full);
         bubble=new LinearLayout(this);
+        bubble.setOrientation(LinearLayout.VERTICAL);
         bubble.setPadding(12,8,12,8);
         bubble.setBackgroundColor(0xDA182532);
         title=new TextView(this);
@@ -106,6 +112,9 @@ public final class OverlayService extends Service {
                         bubbleParams.x=ix+(int)(e.getRawX()-sx);
                         bubbleParams.y=iy+(int)(e.getRawY()-sy);
                         wm.updateViewLayout(bubble,bubbleParams);return true;
+                    case MotionEvent.ACTION_UP:
+                        if(Math.hypot(e.getRawX()-sx,e.getRawY()-sy)<12f)v.performClick();
+                        return true;
                 }return false;
             }
         });

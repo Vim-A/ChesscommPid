@@ -35,7 +35,8 @@ WAITING_NEW_GAME = 'WAITING_NEW_GAME'
 STUCK_STATUSES = frozenset((
     'syncing_position', 'recovery_unresolved', 'visual_position_mismatch',
     'candidate_occupancy_mismatch', 'ambiguous_two_move_candidates',
-    'position_mismatch_recovering', 'recovering_after_confirmation_timeout',
+    'position_mismatch_recovering', 'position_mismatch_invalid_board',
+    'recovering_after_confirmation_timeout',
     'move_confirmation_timeout', 'two_move_confirmation_timeout',
 ))
 
@@ -1260,8 +1261,15 @@ class BoardTracker:
         self.latest_frame=None
         self.latest_signature=None
         snap=self._observe_frame(img,frame_timestamp)
-        if snap.trusted or snap.status not in STUCK_STATUSES:
+        if snap.trusted:
             self._reset_absolute_resync()
+            return snap
+        if snap.status not in STUCK_STATUSES:
+            # Move confirmation often alternates with a stuck status when the
+            # same wrong candidate is retried every other frame. Keep the
+            # pending full-board reading so the two cannot cancel each other.
+            if not snap.status.startswith('confirming_'):
+                self._reset_absolute_resync()
             return snap
         resynced=self._try_absolute_resync(snap.rect)
         return resynced or snap

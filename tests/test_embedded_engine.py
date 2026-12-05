@@ -527,3 +527,30 @@ for i in range(6):
     assert not snap.status.startswith('absolute_resync'),snap
 assert garbage.absolute_resync_count==0
 print('PASS unreadable board never triggers a full-board re-read')
+
+
+# Regression: on device the tracker alternated confirming_move with
+# candidate_occupancy_mismatch, and each confirming_move frame reset the
+# full-board reading, so it showed confirming_absolute_position forever.
+for black_bottom in (False,True):
+    far=chess.Board()
+    for uci in far_line:far.push_uci(uci)
+    looping=lost_tracker(black_bottom)
+    inner=looping._observe_frame
+    calls=[0]
+    def alternating(img,frame_timestamp=0,inner=inner,calls=calls):
+        snap=inner(img,frame_timestamp)
+        calls[0]+=1
+        if not snap.trusted and calls[0]%2==0:
+            snap.status='confirming_move'
+        return snap
+    looping._observe_frame=alternating
+    frame=render_full_board(far,black_bottom)
+    statuses=[]
+    for i in range(10):
+        snap=looping.observe(frame,900+i*400)
+        statuses.append(snap.status)
+        if snap.trusted:break
+    assert snap.trusted and snap.status.startswith('absolute_resync'),statuses
+    assert looping.board.board_fen()==far.board_fen(),statuses
+print('PASS alternating confirming_move no longer blocks the full-board re-read')
