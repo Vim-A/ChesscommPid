@@ -30,6 +30,14 @@ UI_OBSCURED = 'UI_OBSCURED'
 VERIFYING_POSITION = 'VERIFYING_POSITION'
 GAME_FINISHED = 'GAME_FINISHED'
 WAITING_NEW_GAME = 'WAITING_NEW_GAME'
+# Statuses where move-by-move tracking has lost the position. On these the
+# tracker re-reads the whole board from the screen instead of guessing moves.
+STUCK_STATUSES = frozenset((
+    'syncing_position', 'recovery_unresolved', 'visual_position_mismatch',
+    'candidate_occupancy_mismatch', 'ambiguous_two_move_candidates',
+    'position_mismatch_recovering', 'recovering_after_confirmation_timeout',
+    'move_confirmation_timeout', 'two_move_confirmation_timeout',
+))
 
 
 def rgbdist(a, b):
@@ -120,6 +128,32 @@ def board_visibility(img, rect):
         elif max(rows)<=1:location='top'
         else:location='center'
     return (64-len(obstructed))/64,obstructed,confidence,location
+
+
+def last_move_highlights(img, rect, threshold=30):
+    """Screen indices whose square background differs from the board theme.
+
+    Chess.com tints the from/to squares of the last move. Eight edge samples
+    per square keep rank/file labels and piece sprites from dominating.
+    """
+    x,y,size=rect
+    if x<0 or y<0 or x+size>img.width or y+size>img.height:
+        return []
+    p=img.load();cell=size/8
+    points=((.06,.06),(.94,.06),(.06,.94),(.94,.94),
+            (.5,.04),(.04,.5),(.96,.5),(.5,.96))
+    samples=[]
+    for row in range(8):
+        for col in range(8):
+            colors=[p[min(img.width-1,int(x+(col+dx)*cell)),
+                      min(img.height-1,int(y+(row+dy)*cell))][:3]
+                    for dx,dy in points]
+            samples.append(median_rgb(colors))
+    centers=[median_rgb([color for index,color in enumerate(samples)
+                         if ((index//8)+(index%8))%2==parity])
+             for parity in (0,1)]
+    return [index for index,color in enumerate(samples)
+            if rgbdist(color,centers[((index//8)+(index%8))%2])>threshold]
 
 
 def locate_board(image):
@@ -286,6 +320,11 @@ class BoardTracker:
         self.confirmation_timeout_frames=CONFIRMATION_TIMEOUT_FRAMES
         self.piece_map_legality=PIECE_MAP_UNKNOWN
         self.illegal_board_frames=0
+        self.latest_frame=None
+        self.latest_signature=None
+        self.absolute_pending_fen=None
+        self.absolute_confirmations=0
+        self.absolute_resync_count=0
 
     def _set_state(self, state, reason):
         if self.tracking_state!=state:
@@ -1217,6 +1256,144 @@ class BoardTracker:
                         'position_mismatch_recovering',False,False)
 
     def observe(self, img, frame_timestamp=0):
+        """Track one frame; fall back to reading the whole board when stuck."""
+        self.latest_frame=None
+        self.latest_signature=None
+        snap=self._observe_frame(img,frame_timestamp)
+        if snap.trusted or snap.status not in STUCK_STATUSES:
+            self._reset_absolute_resync()
+            return snap
+        resynced=self._try_absolute_resync(snap.rect)
+        return resynced or snap
+
+    def _reset_absolute_resync(self):
+        self.absolute_pending_fen=None
+        self.absolute_confirmations=0
+
+    def _relaxed_piece_map(self, feat, signature, max_unknown=10):
+        """Full piece map where uncertain squares are resolved by nearest template.
+
+        Squares the strict classifier could not decide (highlighted squares,
+        animation remnants) are filled using the closest learned sprite, with
+        the last tracked position as a tie-breaker.
+        """
+        strict=self._classify_full_board(feat,signature)
+        if strict is None:
+            return None
+        unknown=[index for index,value in enumerate(strict) if value is None]
+        if len(unknown)>max_unknown:
+            return None
+        occupancy=self._screen_occupancy(feat)
+        result=list(strict)
+        for index in unknown:
+            if occupancy[index]==0:
+                result[index]='.'
+                continue
+            visual=signature[index]
+            empty_distance=sum(abs(value) for value in visual)/(len(visual) or 1)
+            best_distance,best_symbol=min(
+                (self._template_distance(visual,template),symbol)
+                for symbol,template in self.piece_templates.items())
+            if occupancy[index] is None and empty_distance<best_distance:
+                result[index]='.'
+                continue
+            hint=(self.board.piece_at(sq_for_index(index,self.black_bottom))
+                  if self.board is not None else None)
+            if hint is not None:
+                hint_distance=self._template_distance(
+                    visual,self.piece_templates[hint.symbol()])
+                if hint_distance<=best_distance*1.25+2.:
+                    result[index]=hint.symbol()
+                    continue
+            result[index]=best_symbol
+        return result
+
+    def _turn_from_highlights(self, piece_map):
+        """Side to move from Chess.com's last-move highlight, if unambiguous."""
+        if self.latest_frame is None or self.rect is None:
+            return None
+        highlighted=last_move_highlights(self.latest_frame,self.rect)
+        if len(highlighted)!=2:
+            return None
+        occupied=[index for index in highlighted
+                  if piece_map[index] not in (None,'.')]
+        if len(occupied)!=1:
+            return None
+        mover_is_white=piece_map[occupied[0]].isupper()
+        return chess.BLACK if mover_is_white else chess.WHITE
+
+    def _absolute_board(self, piece_map):
+        candidates={}
+        for turn in (chess.WHITE,chess.BLACK):
+            board=self._board_from_piece_map(piece_map,turn)
+            if board is not None:
+                candidates[turn]=board
+        if not candidates:
+            return None,''
+        highlight_turn=self._turn_from_highlights(piece_map)
+        if highlight_turn in candidates:
+            turn,source=highlight_turn,'highlight'
+        elif len(candidates)==1:
+            turn,source=next(iter(candidates)),'check'
+        else:
+            # In Play Bots the bot answers almost instantly, so a stable board
+            # is nearly always waiting for the bottom player.
+            turn=chess.BLACK if self.black_bottom else chess.WHITE
+            source='player_turn'
+        board=candidates[turn]
+        if self.board is not None:
+            board.castling_rights=self.board.castling_rights
+            board.castling_rights=board.clean_castling_rights()
+            board.fullmove_number=max(1,self.board.fullmove_number)
+            if not board.is_valid():
+                board.castling_rights=chess.BB_EMPTY
+        return board,source
+
+    def _try_absolute_resync(self, rect):
+        """Rebuild the position from the full screen when move tracking is lost."""
+        if (self.board is None or self.game_over_detected or
+                self.consecutive_stable_frames<2 or
+                self.latest_features is None or self.latest_signature is None or
+                len(self.piece_templates)!=12):
+            self._reset_absolute_resync()
+            return None
+        piece_map=self._relaxed_piece_map(self.latest_features,self.latest_signature)
+        board,source=(None,'') if piece_map is None else self._absolute_board(piece_map)
+        if (board is None or
+                len(self._screen_conflicts(self.latest_features,board,False))>2):
+            self._reset_absolute_resync()
+            return None
+        key=board.fen()
+        if key==self.absolute_pending_fen:
+            self.absolute_confirmations+=1
+        else:
+            self.absolute_pending_fen=key
+            self.absolute_confirmations=1
+        if self.absolute_confirmations<2:
+            return Snapshot(self.last_verified_fen,rect,self.black_bottom,
+                            'confirming_absolute_position',False,False)
+        self.board=board
+        self.latest_piece_map=piece_map
+        _score,self.full_board_mismatch_squares=self._full_board_score(board)
+        self.last_verified_fen=board.fen()
+        self.last_confirmed_move=''
+        self.reference_signature=self.latest_signature
+        self._clear_confirmation();self.out_of_sync=0
+        self.recovery_window_frames=0
+        self.recovery_paused_signature=None
+        self.sync_failure_reason=''
+        self.ui_obstructed=False
+        residual=set(self._screen_conflicts(self.latest_features,board,False))
+        self.noisy_squares=residual if len(residual)<=2 else set()
+        self.detection_outcome='BOARD_VISIBLE'
+        self.absolute_resync_count+=1
+        self._reset_absolute_resync()
+        status=self._finish_if_terminal('absolute_resync_'+source)
+        if not self.game_over_detected:
+            self._set_state(TRACKING,'absolute_board_resync')
+        return Snapshot(board.fen(),rect,self.black_bottom,status,True,True)
+
+    def _observe_frame(self, img, frame_timestamp=0):
         self.frames+=1
         self.last_frame_timestamp=int(frame_timestamp or 0)
         self.latest_features=None
@@ -1273,6 +1450,8 @@ class BoardTracker:
         feat=features(img,rect)
         self.latest_features=feat
         frame_signature=self._signature(img,rect)
+        self.latest_frame=img
+        self.latest_signature=frame_signature
         self.last_observed_board_signature=self._signature_digest(frame_signature)
         self._update_stability(frame_signature)
         if self.board is None:

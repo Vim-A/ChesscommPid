@@ -130,6 +130,7 @@ def _tracking_diagnostics(frame_timestamp=0):
         'twoMoveCandidatesCount': _tracker.two_move_candidates_count,
         'missingMoveCount': _tracker.missing_move_count,
         'recoveryAttemptCount': _tracker.recovery_attempt_count,
+        'absoluteResyncCount': getattr(_tracker,'absolute_resync_count',0),
         'gameOverDetected': _tracker.game_over_detected,
         'gameResult': _tracker.game_result,
         'terminationReason': _tracker.termination_reason,

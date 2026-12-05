@@ -376,25 +376,30 @@ public final class CaptureService extends Service {
                  edit.putString("fen",fen);
                  edit.putString("analysisId",obj.optString("analysisId",fen));
                  JSONArray moves=obj.optJSONArray("moves");
-                 StringBuilder pvText=new StringBuilder("PV (engine line, not guaranteed):");
-                 if(moves!=null)for(int i=0;i<moves.length()&&i<3;i++){
+                 // Only the top engine move is shown. Later entries are used
+                 // as a fallback when the top move fails the screen check.
+                 if(moves!=null)for(int i=0;i<moves.length();i++){
                      JSONObject mv=moves.optJSONObject(i);
                      if(mv==null)continue;
                      String uci=mv.optString("uci","");
-                     String key=i==0?"best":i==1?"mid":"worst";
-                     if(uci.matches("[a-h][1-8][a-h][1-8][qrbn]?")
-                             && moveStartsFromPlayerPiece(fen,uci,responsePlayerColor)) {
-                         edit.putString(key,uci);
-                         edit.putString(key+"Score", formatScore(mv));
-                         pvText.append("\\n").append(i == 0 ? "BEST " : "ALT ").append(mv.optString("san", uci));
-                         JSONArray line=mv.optJSONArray("pv");
-                         if(line!=null) for(int j=1;j<line.length()&&j<5;j++) {
+                     if(!uci.matches("[a-h][1-8][a-h][1-8][qrbn]?")
+                             || !moveStartsFromPlayerPiece(fen,uci,responsePlayerColor))continue;
+                     String score=formatScore(mv);
+                     edit.putString("best",uci);
+                     edit.putString("bestScore",score);
+                     StringBuilder pvText=new StringBuilder("Terbaik: ")
+                             .append(mv.optString("san",uci)).append("  (").append(score).append(")");
+                     JSONArray line=mv.optJSONArray("pv");
+                     if(line!=null&&line.length()>1){
+                         pvText.append("\nLanjutan:");
+                         for(int j=1;j<line.length()&&j<5;j++){
                              JSONObject step=line.optJSONObject(j);
-                             if(step!=null) pvText.append(" ").append(step.optString("san", step.optString("uci", "")));
+                             if(step!=null)pvText.append(" ").append(step.optString("san",step.optString("uci","")));
                          }
                      }
-                  }
-                  edit.putString("pvText", pvText.toString());
+                     edit.putString("pvText",pvText.toString());
+                     break;
+                 }
 
              }
 

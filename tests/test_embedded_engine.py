@@ -443,3 +443,87 @@ undo_tracker.observe(alt_img,4900)
 after_alt=undo_tracker.observe(alt_img,5300)
 assert after_alt.trusted and undo_tracker.board.fen()==undo_board.fen(),after_alt
 print('PASS 2-ply undo resyncs cleanly and tracks the new move afterwards')
+
+
+# Regression: when move-by-move tracking is lost (position too far from the
+# last verified FEN for any legal line or undo), the tracker re-reads the whole
+# board from the screen instead of staying stuck on syncing_position.
+def render_highlighted(board, squares, black_bottom=False):
+    image=render_full_board(chess.Board(None),black_bottom)
+    draw=ImageDraw.Draw(image);top=315;cell=60
+    probe=vision.BoardTracker();probe.black_bottom=black_bottom
+    highlighted={probe._screen_index(square) for square in squares}
+    for row in range(8):
+        for col in range(8):
+            index=row*8+col
+            if index in highlighted:
+                color=(246,234,120) if (row+col)%2==0 else (218,195,75)
+                draw.rectangle((col*cell,top+row*cell,(col+1)*cell-1,
+                                top+(row+1)*cell-1),fill=color)
+            piece=board.piece_at(vision.sq_for_index(index,black_bottom))
+            if piece is None:continue
+            fill=(246,241,224) if piece.color else (24,27,32)
+            stroke=(35,36,37) if piece.color else (240,240,210)
+            draw.text((col*cell+7,top+row*cell+3),glyphs[piece.symbol()],
+                      font=font,fill=fill,stroke_width=1,stroke_fill=stroke)
+    return image
+
+
+def lost_tracker(black_bottom=False):
+    lost=vision.BoardTracker()
+    start=render_full_board(chess.Board(),black_bottom)
+    lost.observe(start,100)
+    assert lost.observe(start,500).trusted
+    return lost
+
+
+far_line=('e2e4','e7e5','g1f3','b8c6','f1c4','g8f6')
+for black_bottom in (False,True):
+    far=chess.Board()
+    for uci in far_line:far.push_uci(uci)
+    lost=lost_tracker(black_bottom)
+    frame=render_full_board(far,black_bottom)
+    snaps=[lost.observe(frame,900+i*400) for i in range(6)]
+    synced=[snap for snap in snaps if snap.trusted]
+    assert synced,(black_bottom,[snap.status for snap in snaps])
+    assert synced[0].status.startswith('absolute_resync'),synced[0]
+    assert lost.board.board_fen()==far.board_fen(),(black_bottom,lost.board.fen())
+    assert lost.board.turn==(chess.BLACK if black_bottom else chess.WHITE)
+    assert any(snap.status=='confirming_absolute_position' for snap in snaps)
+    assert lost.absolute_resync_count==1
+    # Tracking continues normally from the re-read position.
+    next_move='d2d3' if not black_bottom else None
+    if next_move:
+        far.push_uci(next_move)
+        moved=render_full_board(far,black_bottom)
+        lost.observe(moved,4000)
+        after=lost.observe(moved,4400)
+        assert after.trusted and lost.board.board_fen()==far.board_fen(),after
+print('PASS lost position is re-read from the whole screen in both orientations')
+
+
+# The last-move highlight decides the side to move: White just played Bc4,
+# so Black is to move even though White is at the bottom.
+highlight_board=chess.Board()
+for uci in far_line[:5]:highlight_board.push_uci(uci)
+lost=lost_tracker(False)
+frame=render_highlighted(highlight_board,(chess.F1,chess.C4))
+assert sorted(vision.last_move_highlights(frame,(0,315,480)))==sorted(
+    lost._screen_index(square) for square in (chess.F1,chess.C4))
+snaps=[lost.observe(frame,900+i*400) for i in range(6)]
+synced=[snap for snap in snaps if snap.trusted]
+assert synced and synced[0].status=='absolute_resync_highlight',[s.status for s in snaps]
+assert lost.board.board_fen()==highlight_board.board_fen()
+assert lost.board.turn==chess.BLACK
+print('PASS last-move highlight sets side to move after a full-board re-read')
+
+
+# A board that cannot be read reliably must not replace the tracked position.
+garbage=lost_tracker(False)
+noisy=render_full_board(chess.Board(),False)
+ImageDraw.Draw(noisy).rectangle((60,435,419,614),fill=(120,40,160))
+for i in range(6):
+    snap=garbage.observe(noisy,900+i*400)
+    assert not snap.status.startswith('absolute_resync'),snap
+assert garbage.absolute_resync_count==0
+print('PASS unreadable board never triggers a full-board re-read')
